@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/maelvls/slackcli/internal/appinfo"
@@ -27,13 +26,13 @@ type Resolved struct {
 }
 
 func (c *Context) resolved(a slackapi.Auth, workspaceURL string, fromStore bool) *Resolved {
-	opts := c.ClientOptions
+	opts := c.clientOptions(a)
 	// The session of a workspace of an Enterprise Grid is refused a few
 	// methods that the session of its organisation is allowed: see
 	// orgFallback. Only among stored sessions: SLACK_TOKEN is one identity,
 	// and nothing else is used in its place.
 	if fromStore && a.IsBrowser() && !IsOrgURL(workspaceURL) {
-		opts = append(slices.Clone(opts), slackapi.WithFallback(c.orgFallback(a, workspaceURL)))
+		opts = append(opts, slackapi.WithFallback(c.orgFallback(a, workspaceURL)))
 	}
 	return &Resolved{
 		Client:       slackapi.New(a, workspaceURL, opts...),

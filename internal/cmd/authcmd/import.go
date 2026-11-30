@@ -82,8 +82,29 @@ func runImport(ctx context.Context, rt *clictx.Context, source, advice string, e
 		rt.ResultHintf(`%[1]s keeps its standard token (saved with "auth add"); the browser session found in %[2]s was not imported for it. To use the browser session instead, run "%[3]s auth remove %[1]s" and import again`,
 			u, source, appinfo.Name)
 	}
+	hintSharedOrg(rt, source, extracted)
 	hintNoDefault(rt)
 	return extracted, imported, nil
+}
+
+// hintSharedOrg warns when the session imported is also the session of an
+// Enterprise Grid organisation. The "d" cookie is one for every workspace
+// and organisation the application is signed in to: Slack sees whatever
+// is done with it as done by that session, and an organisation with
+// session security may sign the user out of all of it when it sees a
+// third-party client (it happened: "You've been signed out of Slack").
+func hintSharedOrg(rt *clictx.Context, source string, extracted *authextract.Extracted) {
+	var orgs []string
+	for _, t := range extracted.Teams {
+		if u, err := auth.NormalizeURL(t.URL); err == nil && clictx.IsOrgURL(u) {
+			orgs = append(orgs, u)
+		}
+	}
+	if len(orgs) == 0 {
+		return
+	}
+	rt.ResultHintf(`the session imported from %[1]s is also signed in to the Enterprise Grid organisation(s) %[2]s: its "d" cookie is the same for every workspace, so Slack sees each request %[3]s makes as made by that session, and an organisation that forbids third-party clients may sign you out of %[1]s altogether. If that matters, keep the organisation out of %[1]s (use it in a browser instead) and import from an application signed in to only the workspaces %[3]s needs; "%[3]s auth remove <url>" forgets one`,
+		source, strings.Join(orgs, ", "), appinfo.Name)
 }
 
 // withoutSource drops the "<source>: " that an extractor's error starts

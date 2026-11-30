@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/maelvls/slackcli/internal/leveldb"
+	"github.com/maelvls/slackcli/internal/slackapi"
 )
 
 // Desktop extracts credentials from the Slack desktop app's local data
@@ -116,7 +117,10 @@ func (h *host) desktopFromDir(ctx context.Context, dir string, keys *safeStorage
 		CookieD: cookie,
 		Teams:   teams,
 		Source:  "Slack Desktop",
-		Paths:   SourcePaths{LevelDB: levelDBDir, Cookies: cookiesDB},
+		// Its User-Agent is looked up when the session is used, not here:
+		// Slack updates itself (see DesktopUserAgent).
+		Client: slackapi.ClientDesktop,
+		Paths:  SourcePaths{LevelDB: levelDBDir, Cookies: cookiesDB},
 	}, nil
 }
 

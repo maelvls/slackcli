@@ -124,7 +124,7 @@ func (c *Context) orgClient(ctx context.Context, a slackapi.Auth, workspaceURL s
 		if enterpriseID == "" {
 			// Asked once, and only when there is an organisation to compare
 			// with.
-			who, err := slackapi.New(a, workspaceURL, c.ClientOptions...).API(ctx, "auth.test", nil)
+			who, err := slackapi.New(a, workspaceURL, c.clientOptions(a)...).API(ctx, "auth.test", nil)
 			if err != nil {
 				trace.Logf("workspace %s: auth.test failed (%v)", workspaceURL, err)
 				if slackapi.IsTransient(err) {
@@ -137,7 +137,7 @@ func (c *Context) orgClient(ctx context.Context, a slackapi.Auth, workspaceURL s
 				return nil, "" // not a workspace of a Grid
 			}
 		}
-		org := slackapi.New(orgAuth, w.URL, c.ClientOptions...)
+		org := slackapi.New(orgAuth, w.URL, c.clientOptions(orgAuth)...)
 		who, err := org.API(ctx, "auth.test", nil)
 		if err != nil {
 			trace.Logf("organisation %s: auth.test failed (%v)", w.URL, err)

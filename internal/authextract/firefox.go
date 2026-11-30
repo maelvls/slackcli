@@ -46,6 +46,7 @@ func (h *host) firefox(ctx context.Context) (*Extracted, error) {
 	for _, profile := range profiles {
 		extracted, err := firefoxFromProfile(ctx, profile)
 		if err == nil {
+			extracted.UserAgent = h.firefoxUserAgent()
 			return extracted, nil
 		}
 		if !errors.Is(err, ErrNotFound) {
@@ -101,6 +102,7 @@ func firefoxFromProfile(ctx context.Context, profile firefoxProfile) (*Extracted
 			CookieD: cookie,
 			Teams:   teams,
 			Source:  source,
+			Client:  slackapi.ClientFirefox,
 			Paths:   SourcePaths{Profile: profile.Path, Cookies: cookiesDB, LocalStorage: localStorageDB},
 		}, nil
 	}

@@ -49,6 +49,11 @@ type Context struct {
 	// ClientOptions are passed to every slackapi.New call (tests).
 	ClientOptions []slackapi.Option
 
+	// DesktopUserAgent returns the User-Agent of the installed Slack
+	// Desktop ("" if unknown), sent with its sessions; replaceable in
+	// tests. Nil looks for none.
+	DesktopUserAgent func() string
+
 	// Incomplete, when set, collects the warnings of optional lookups
 	// (enrich.Collect): they are printed with those of Warnf.
 	Incomplete *enrich.Warnings
@@ -65,6 +70,15 @@ type Context struct {
 	last *Resolved
 }
 
+// clientOptions are the options of a client for a: ClientOptions, and the
+// User-Agent that a's session must be presented with (see
+// slackapi.UserAgentFor).
+func (c *Context) clientOptions(a slackapi.Auth) []slackapi.Option {
+	ua := slackapi.WithUserAgent(slackapi.UserAgentFor(a, c.DesktopUserAgent))
+	// First, so that a test's own WithUserAgent wins.
+	return append([]slackapi.Option{ua}, c.ClientOptions...)
+}
+
 // New returns the production context.
 func New() *Context {
 	c := &Context{
@@ -75,6 +89,8 @@ func New() *Context {
 		Chrome:  traced("Chrome", authextract.Chrome),
 		Brave:   traced("Brave", authextract.Brave),
 		Firefox: traced("Firefox", authextract.Firefox),
+
+		DesktopUserAgent: sync.OnceValue(authextract.DesktopUserAgent),
 	}
 	// A warning of the store is one about the result, like the others.
 	c.Store.Warnf = func(format string, args ...any) {
@@ -305,7 +321,10 @@ func workspacesFrom(e *authextract.Extracted, teams []authextract.Team) []auth.W
 		out = append(out, auth.Workspace{
 			URL:  u,
 			Name: t.Name,
-			Auth: slackapi.Auth{Type: slackapi.AuthBrowser, XoxcToken: t.Token, XoxdCookie: e.CookieD},
+			Auth: slackapi.Auth{
+				Type: slackapi.AuthBrowser, XoxcToken: t.Token, XoxdCookie: e.CookieD,
+				Client: e.Client, UserAgent: e.UserAgent,
+			},
 		})
 	}
 	return out

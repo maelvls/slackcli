@@ -213,6 +213,21 @@ $ slackcli audit tail -n 50 | jq -c 'select(.rate_limited)'
 $ tail -f "$(slackcli audit path)"
 ```
 
+## Browser sessions and the User-Agent
+
+An imported session (`xoxc-` token + `d` cookie) belongs to the application it came from, and Slack checks that the requests made with it look like that application's. An Enterprise Grid organisation with session security signs you out of the whole session when they do not: "You've been signed out of Slack … using a third-party client". The `d` cookie is one for every workspace and organisation the application is signed in to, so requests to a workspace of no importance, made with the cookie of a Slack Desktop also signed in to your company's organisation, are enough to get you signed out of the company's.
+
+So requests made with a browser session send the User-Agent of the application the session came from, never slackcli's own:
+
+- Slack Desktop: the exact one it sends, read from its logs and kept in `slack-desktop-user-agent.json` in the cache directory, with the versions of the installed Slack put in when it is updated. Sessions saved before slackcli recorded where they came from are taken to be Slack Desktop's.
+- Chrome and Brave: the tab's `navigator.userAgent`, read at import.
+- Firefox: built from the installed version (macOS), or a recent one.
+- `auth parse-curl`: the one in the copied command.
+
+They also carry the `Origin` and `Referer` of the Slack client (`https://app.slack.com`). A standard token (`xoxb-`/`xoxp-`) sends `slackcli/<version>`.
+
+This lowers the risk; it does not remove it. Slack may look at more than headers (how fast and how many requests are made, TLS). If a workspace belongs to an organisation that forbids third-party clients, keep that organisation out of the application slackcli imports from (sign in to it in a browser instead): `auth import-*` warns when the imported session is also an organisation's.
+
 ## Environment variables
 
 | Variable | Effect |
@@ -226,6 +241,7 @@ $ tail -f "$(slackcli audit path)"
 | `SLACKCLI_RATE_LIMIT_MAX_WAIT_MS` | How long to wait and retry when Slack rate-limits (default 0: fail at once). |
 | `SLACKCLI_KEYCHAIN_TIMEOUT_MS` | Time limit of a macOS keychain call (default 3000). |
 | `SLACKCLI_DEBUG` | Set to 1 to trace every Slack call and wait on stderr, with durations (see [Output](#output)). |
+| `SLACKCLI_USER_AGENT` | The User-Agent of every request, instead of the one chosen (see [Browser sessions and the User-Agent](#browser-sessions-and-the-user-agent)). |
 | `SLACKCLI_AUDIT_LOG` | Where the audit log of every request to Slack is written (default `~/.config/slackcli/audit.jsonl`); `off` turns it off (see [Audit log](#audit-log)). |
 | `CI` | When set, `message compose` sends the text without opening the editor. |
 
