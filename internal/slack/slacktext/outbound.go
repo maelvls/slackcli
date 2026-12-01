@@ -20,7 +20,7 @@ var outboundTokenRE = regexp.MustCompile(`^<(?:@[UWB][A-Z0-9]+(?:\|[^>]*)?|#[CG]
 //
 // Well-formed Slack tokens already in the text (`<@U123>`, `<#C123|name>`,
 // `<!subteam^S123>`, `<!date^...>`, `<https://example.com|label>`) are left
-// alone. Nothing inside a code span, a code block or a URL becomes a
+// alone, even with a code span in their label. Nothing inside a code span, a code block or a URL becomes a
 // mention or a link, nor does an "@" in the middle of a word, an e-mail
 // address or a path: see [bareMentionAt] for what counts as one.
 func FormatOutboundText(text string) string {
@@ -45,6 +45,32 @@ func FormatOutboundText(text string) string {
 		}
 		return true
 	}
+	// tokenAt returns the end of the Slack token at text[i], a `<`, or -1.
+	// The token may go past the end of the run of text it starts in when
+	// the code it crosses is all inside its label:
+	// "<https://a.test|the `x` func>".
+	tokenAt := func(i, runEnd int) int {
+		if loc := outboundTokenRE.FindStringIndex(text[i:runEnd]); loc != nil {
+			return i + loc[1]
+		}
+		loc := outboundTokenRE.FindStringIndex(text[i:])
+		if loc == nil {
+			return -1
+		}
+		end := i + loc[1]
+		bar := strings.IndexByte(text[i:end], '|')
+		if bar < 0 {
+			return -1
+		}
+		labelStart := i + bar + 1
+		for _, s := range segs {
+			if s.kind != notCode && s.start < end && s.end > i &&
+				(s.start < labelStart || s.end > end-1) {
+				return -1
+			}
+		}
+		return end
+	}
 
 	var b strings.Builder
 	pos := 0
@@ -61,13 +87,16 @@ func FormatOutboundText(text string) string {
 		for i := pos; i < s.end; i++ {
 			switch text[i] {
 			case '<':
-				loc := outboundTokenRE.FindStringIndex(text[i:s.end])
-				if loc == nil {
+				end := tokenAt(i, s.end)
+				if end < 0 {
 					continue
 				}
 				writeWithMentions(&b, text, last, i)
-				b.WriteString(text[i : i+loc[1]])
-				last = i + loc[1]
+				b.WriteString(text[i:end])
+				last = end
+				if last >= s.end {
+					break
+				}
 				i = last - 1
 			case '[':
 				link, ok := markdownLinkAt(text, i)
