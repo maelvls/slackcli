@@ -37,11 +37,22 @@ const (
 // Auth is a set of Slack credentials. For AuthStandard only Token is set;
 // for AuthBrowser XoxcToken and XoxdCookie are set. XoxdCookie is stored
 // URL-decoded.
+//
+// A browser session also records the application it was imported from
+// (Client) and, when the import could see it, that application's
+// User-Agent (UserAgent): the session is that application's, and requests
+// made with it must look like that application's (see useragent.go).
 type Auth struct {
 	Type       AuthType `json:"auth_type"`
 	Token      string   `json:"token,omitempty"`
 	XoxcToken  string   `json:"xoxc_token,omitempty"`
 	XoxdCookie string   `json:"xoxd_cookie,omitempty"`
+	// Client is the application a browser session came from: one of the
+	// Client* constants, or "" for a session saved before it was recorded.
+	Client string `json:"client,omitempty"`
+	// UserAgent is the User-Agent of that application as seen at import
+	// time, "" when the import could not see it.
+	UserAgent string `json:"user_agent,omitempty"`
 }
 
 // IsBrowser reports whether these are browser session credentials.
@@ -88,6 +99,8 @@ type Client struct {
 	// fallback retries some refused calls with other credentials (see
 	// WithFallback).
 	fallback *Fallback
+	// userAgent is sent on every request (see WithUserAgent).
+	userAgent string
 }
 
 // Fallback retries a refused call with the credentials of another client.
@@ -139,6 +152,16 @@ func WithSleep(fn func(ctx context.Context, d time.Duration) error) Option {
 	return func(c *Client) { c.sleep = fn }
 }
 
+// WithUserAgent sets the User-Agent sent on every request. An empty ua
+// keeps the default (see defaultUserAgent).
+func WithUserAgent(ua string) Option {
+	return func(c *Client) {
+		if ua = strings.TrimSpace(ua); ua != "" {
+			c.userAgent = ua
+		}
+	}
+}
+
 // WithLoopbackWorkspaceForTesting is for tests only: it lets a client send
 // its credentials to a workspace URL on a loopback address (an
 // net/http/httptest server such as http://127.0.0.1:1234), over http or
@@ -170,6 +193,9 @@ func New(auth Auth, workspaceURL string, opts ...Option) *Client {
 	}
 	if c.httpClient == nil {
 		c.httpClient = &http.Client{}
+	}
+	if c.userAgent == "" {
+		c.userAgent = defaultUserAgent(auth)
 	}
 	c.apiHTTP = noRedirects(c.httpClient)
 	return c
@@ -215,9 +241,13 @@ func (c *Client) HTTPClient() *http.Client { return c.httpClient }
 // last line of defence, a request that is not https to a Slack host
 // (IsSlackHost) only gets the User-Agent, never the token or the cookie.
 func (c *Client) Authorize(req *http.Request) {
-	req.Header.Set("User-Agent", appinfo.UserAgent())
+	req.Header.Set("User-Agent", c.userAgent)
 	if !c.mayReceiveCredentials(req.URL) {
 		return
+	}
+	if c.auth.IsBrowser() && req.Header.Get("Referer") == "" {
+		// What the Slack client's page sends when it fetches a file.
+		req.Header.Set("Referer", slackClientReferer)
 	}
 	if t := c.auth.BearerToken(); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
@@ -245,9 +275,9 @@ func (c *Client) WebSocketHeader(u *url.URL) (http.Header, error) {
 		return nil, fmt.Errorf("refusing to open the WebSocket at %s://%s: it is not a wss address of a Slack host, and the credentials are only sent to Slack", u.Scheme, u.Host)
 	}
 	h := http.Header{}
-	h.Set("User-Agent", appinfo.UserAgent())
+	h.Set("User-Agent", c.userAgent)
 	if c.auth.IsBrowser() {
-		h.Set("Origin", "https://app.slack.com")
+		h.Set("Origin", slackClientOrigin)
 		h.Set("Cookie", "d="+EncodeCookieD(c.auth.XoxdCookie))
 	}
 	return h, nil
@@ -732,10 +762,14 @@ func (c *Client) post(ctx context.Context, endpoint string, fields map[string]st
 		return 0, nil, nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("User-Agent", appinfo.UserAgent())
+	req.Header.Set("User-Agent", c.userAgent)
 	if c.auth.IsBrowser() {
 		req.Header.Set("Cookie", "d="+EncodeCookieD(c.auth.XoxdCookie))
-		req.Header.Set("Origin", "https://app.slack.com")
+		// What the Slack client's page (app.slack.com) sends with its
+		// fetch() of the workspace's Web API.
+		req.Header.Set("Origin", slackClientOrigin)
+		req.Header.Set("Referer", slackClientReferer)
+		req.Header.Set("Accept", "*/*")
 	} else {
 		req.Header.Set("Authorization", "Bearer "+c.auth.Token)
 	}

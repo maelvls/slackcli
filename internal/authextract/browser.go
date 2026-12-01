@@ -30,6 +30,8 @@ type chromiumBrowser struct {
 	// errDisabled is returned when the browser refuses to run JavaScript
 	// for AppleScript.
 	errDisabled error
+	// client is the slackapi.Client* constant of the browser.
+	client string
 }
 
 var (
@@ -39,6 +41,7 @@ var (
 		dataDir:     filepath.Join("Google", "Chrome"),
 		keychain:    []keychainItem{{"Chrome Safe Storage", ""}},
 		errDisabled: ErrChromeAppleScriptDisabled,
+		client:      slackapi.ClientChrome,
 	}
 	braveBrowser = chromiumBrowser{
 		name:        "Brave",
@@ -46,6 +49,7 @@ var (
 		dataDir:     filepath.Join("BraveSoftware", "Brave-Browser"),
 		keychain:    []keychainItem{{"Brave Safe Storage", ""}, {"Brave Browser Safe Storage", ""}},
 		errDisabled: ErrBraveAppleScriptDisabled,
+		client:      slackapi.ClientBrave,
 	}
 )
 
@@ -95,7 +99,7 @@ const slackTabJS = `(function(){` +
 	`for(var i=0;i<read.length&&!teams;i++){try{var v=read[i]();if(v&&v!=='{}'&&v!=='null')teams=v}catch(e){}}` +
 	`if(!teams)return '';` +
 	`var c=document.cookie.split('; ').filter(function(c){return c.indexOf('d=')===0})[0]||'';` +
-	`return JSON.stringify({teams:teams,cookie:c.slice(2)})` +
+	`return JSON.stringify({teams:teams,cookie:c.slice(2),ua:navigator.userAgent})` +
 	`})()`
 
 // appleScriptString quotes s as an AppleScript string literal.
@@ -152,6 +156,9 @@ func (h *host) browser(ctx context.Context, b chromiumBrowser) (*Extracted, erro
 	var tab struct {
 		Teams  string `json:"teams"`
 		Cookie string `json:"cookie"`
+		// UA is the browser's own User-Agent, which requests made with its
+		// session must send (see slackapi.UserAgentFor).
+		UA string `json:"ua"`
 	}
 	if err := json.Unmarshal([]byte(out), &tab); err != nil {
 		return nil, fmt.Errorf("unexpected answer from the Slack tab in %s: %w", b.name, err)
@@ -164,7 +171,10 @@ func (h *host) browser(ctx context.Context, b chromiumBrowser) (*Extracted, erro
 		return nil, notFoundf("the Slack tab in %s lists no signed-in workspace", b.name)
 	}
 
-	extracted := &Extracted{Teams: teams, Source: b.name}
+	extracted := &Extracted{Teams: teams, Source: b.name, Client: b.client}
+	if ua := strings.TrimSpace(tab.UA); strings.HasPrefix(ua, "Mozilla/") && len(ua) < 512 {
+		extracted.UserAgent = ua
+	}
 	// The "d" cookie is normally HttpOnly and therefore invisible to the
 	// page; it is then read from the browser's cookie database.
 	if strings.HasPrefix(tab.Cookie, "xoxd-") {

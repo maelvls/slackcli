@@ -135,7 +135,7 @@ func authFromSecrets(token, xoxc, xoxd string) (slackapi.Auth, error) {
 		if err != nil {
 			return none, err
 		}
-		return slackapi.Auth{Type: slackapi.AuthBrowser, XoxcToken: xoxc, XoxdCookie: cookie}, nil
+		return slackapi.Auth{Type: slackapi.AuthBrowser, XoxcToken: xoxc, XoxdCookie: cookie, Client: slackapi.ClientManual}, nil
 	}
 	return none, errors.New("provide either --token or both --xoxc and --xoxd (or --from-env)")
 }

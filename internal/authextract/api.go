@@ -27,6 +27,11 @@ type Extracted struct {
 	// Source describes where the credentials came from, for messages
 	// (e.g. "Slack Desktop", "Firefox profile default-release").
 	Source string
+	// Client is the application the session belongs to (slackapi.Client*).
+	Client string
+	// UserAgent is that application's User-Agent, when the extractor
+	// could see it ("" otherwise).
+	UserAgent string
 	// Paths are the files the credentials were read from, when they came
 	// from files.
 	Paths SourcePaths

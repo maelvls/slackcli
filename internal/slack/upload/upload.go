@@ -321,7 +321,7 @@ func postBytes(ctx context.Context, client *slackapi.Client, uploadURL string, b
 	}
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("User-Agent", appinfo.UserAgent())
+	req.Header.Set("User-Agent", client.UserAgent())
 
 	// A copy of the client that follows no redirect. The pre-signed URL is
 	// the only place the bytes are meant for, and a redirect could name

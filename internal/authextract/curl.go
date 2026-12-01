@@ -15,6 +15,9 @@ var (
 	// Cookie header, in any quoting style.
 	curlCookiePattern = regexp.MustCompile(`(?:^|[\s;'":])d=(xoxd-[^\s;'"\\]+)`)
 	curlTokenPattern  = regexp.MustCompile(`xoxc-[A-Za-z0-9-]+`)
+	// The User-Agent of the browser the request was copied from: a
+	// "User-Agent:" header or -A/--user-agent, in quotes.
+	curlUserAgentPattern = regexp.MustCompile(`(?i)(?:user-agent:\s*|(?:-A|--user-agent)\s+['"])(Mozilla/[^'"\r\n]+)`)
 )
 
 // nonWorkspaceHosts are Slack hosts that serve every workspace: a request
@@ -59,11 +62,16 @@ func ParseCurl(input string) (*Extracted, error) {
 	if token == "" {
 		return nil, errors.New("could not find an xoxc token in the cURL command: copy a POST request to /api/… whose form data includes the token")
 	}
-	return &Extracted{
+	extracted := &Extracted{
 		CookieD: slackapi.DecodeCookieD(cookie[1]),
 		Teams:   []Team{{URL: origin, Token: token}},
 		Source:  "cURL command",
-	}, nil
+		Client:  slackapi.ClientCurl,
+	}
+	if m := curlUserAgentPattern.FindStringSubmatch(input); m != nil {
+		extracted.UserAgent = strings.TrimSpace(m[1])
+	}
+	return extracted, nil
 }
 
 // truncateForError keeps error messages short and free of the query
