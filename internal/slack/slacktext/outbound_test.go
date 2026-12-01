@@ -60,6 +60,7 @@ func TestFormatOutboundText(t *testing.T) {
 		{"code span across a Slack link", "<https://a.test|a `b> c`", "&lt;https://a.test|a `b&gt; c`"},
 		{"code span in a Slack link target", "<https://a.test/`y`|z>", "&lt;https://a.test/`y`|z&gt;"},
 		{"code span inside a Slack link without a label", "<https://a.test/`y`>", "&lt;https://a.test/`y`&gt;"},
+		{"code block in a Slack link label", "<https://a.test|```\nx\n```>", "&lt;https://a.test|```\nx\n```&gt;"},
 		{"Slack link is left alone", "<https://a.test|[a](b)>", "<https://a.test|[a](b)>"},
 		{"Markdown links to non-http targets stay text", "[a](#top) [b](mailto:x@y.z) [c](./f.md) [d](https://a.test \"t\")", "[a](#top) [b](mailto:x@y.z) [c](./f.md) [d](https://a.test \"t\")"},
 		{"mention next to a Markdown link", "@here [a](https://a.test/@channel) @channel", "<!here> <https://a.test/@channel|a> <!channel>"},

@@ -20,9 +20,10 @@ var outboundTokenRE = regexp.MustCompile(`^<(?:@[UWB][A-Z0-9]+(?:\|[^>]*)?|#[CG]
 //
 // Well-formed Slack tokens already in the text (`<@U123>`, `<#C123|name>`,
 // `<!subteam^S123>`, `<!date^...>`, `<https://example.com|label>`) are left
-// alone, even with a code span in their label. Nothing inside a code span, a code block or a URL becomes a
-// mention or a link, nor does an "@" in the middle of a word, an e-mail
-// address or a path: see [bareMentionAt] for what counts as one.
+// alone, even with a code span in their label. Nothing inside a code span,
+// a code block or a URL becomes a mention or a link, nor does an "@" in the
+// middle of a word, an e-mail address or a path: see [bareMentionAt] for
+// what counts as one.
 func FormatOutboundText(text string) string {
 	type segment struct {
 		start, end int
@@ -47,8 +48,9 @@ func FormatOutboundText(text string) string {
 	}
 	// tokenAt returns the end of the Slack token at text[i], a `<`, or -1.
 	// The token may go past the end of the run of text it starts in when
-	// the code it crosses is all inside its label:
-	// "<https://a.test|the `x` func>".
+	// the code it crosses is all inside its label and is made of code
+	// spans: "<https://a.test|the `x` func>". A code block, which the rich
+	// text blocks make a block of its own, never is.
 	tokenAt := func(i, runEnd int) int {
 		if loc := outboundTokenRE.FindStringIndex(text[i:runEnd]); loc != nil {
 			return i + loc[1]
@@ -65,7 +67,7 @@ func FormatOutboundText(text string) string {
 		labelStart := i + bar + 1
 		for _, s := range segs {
 			if s.kind != notCode && s.start < end && s.end > i &&
-				(s.start < labelStart || s.end > end-1) {
+				(s.kind == codeBlock || s.start < labelStart || s.end > end-1) {
 				return -1
 			}
 		}
