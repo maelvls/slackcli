@@ -30,7 +30,7 @@ func TestSearchMessagesPagesUntilLimitSkippingDuplicates(t *testing.T) {
 	if got, want := messageTS(res), []string{ts(jan1 + 3*day), ts(jan1 + 2*day), ts(jan1 + day)}; !reflect.DeepEqual(got, want) {
 		t.Errorf("messages = %v, want %v", got, want)
 	}
-	if got := res.Messages[0]; got.Content != "a full" || got.Permalink != a["permalink"] || got.Author.UserID != "U11111111" || got.ChannelID != general {
+	if got := res.Messages[0]; got.Content != "a" || got.Permalink != a["permalink"] || got.Author.UserID != "U11111111" || got.ChannelID != general {
 		t.Errorf("first message = %+v", got)
 	}
 	calls := f.callsTo("search.messages")
@@ -44,9 +44,9 @@ func TestSearchMessagesPagesUntilLimitSkippingDuplicates(t *testing.T) {
 	if calls[1]["page"] != 2 {
 		t.Errorf("second call page = %v", calls[1]["page"])
 	}
-	// Only the three messages returned are fetched in full.
-	if n := len(f.callsTo("conversations.history")); n != 3 {
-		t.Errorf("conversations.history calls = %d, want 3", n)
+	// Matches without files are complete: none is fetched again.
+	if n := len(f.callsTo("conversations.history")); n != 0 {
+		t.Errorf("conversations.history calls = %d, want 0", n)
 	}
 
 	more := res.MoreMessages
@@ -80,8 +80,8 @@ func TestSearchMessagesContentTypeFilterKeepsPaging(t *testing.T) {
 	f.files["https://files.slack.com/files/F1"] = "png1"
 	f.files["https://files.slack.com/files/F2"] = "png2"
 	f.searchPages("search.messages", 5,
-		[]any{match(general, jan1+4, "text"), match(general, jan1+3, "image 1"), match(general, jan1+2, "text")},
-		[]any{match(general, jan1+1, "image 2"), match(general, jan1, "text")},
+		[]any{match(general, jan1+4, "text"), withIndexFile(match(general, jan1+3, "image 1"), "F1"), match(general, jan1+2, "text")},
+		[]any{withIndexFile(match(general, jan1+1, "image 2"), "F2"), match(general, jan1, "text")},
 	)
 	f.history(
 		message(jan1+4, "text"),
@@ -104,6 +104,10 @@ func TestSearchMessagesContentTypeFilterKeepsPaging(t *testing.T) {
 	file := res.Messages[0].Files[0]
 	if file.Name != "F1-name" || file.Mimetype != "image/png" || filepath.Base(file.Path) != "F1.png" || file.Error != "" {
 		t.Errorf("file = %+v", file)
+	}
+	// Only the matches with files are fetched in full.
+	if n := len(f.callsTo("conversations.history")); n != 2 {
+		t.Errorf("conversations.history calls = %d, want 2", n)
 	}
 	// Text messages are filtered out before anything is downloaded.
 	if len(f.gets) != 2 {
@@ -132,8 +136,9 @@ func TestSearchMessagesStopsExaminingAtBudget(t *testing.T) {
 	if len(res.Messages) != 0 {
 		t.Errorf("messages = %d, want none", len(res.Messages))
 	}
-	if n := len(f.callsTo("conversations.history")); n != maxExamined {
-		t.Errorf("messages fetched = %d, want %d", n, maxExamined)
+	// Text-only matches are filtered from the index alone.
+	if n := len(f.callsTo("conversations.history")); n != 0 {
+		t.Errorf("messages fetched = %d, want 0", n)
 	}
 	if res.MoreMessages == nil || !strings.Contains(res.MoreMessages.Hint, "stopped after examining the 1000 most recent matches") {
 		t.Errorf("more = %+v", res.MoreMessages)
@@ -178,21 +183,21 @@ func TestSearchMessagesPaginationObjectAndRepeatedPages(t *testing.T) {
 
 func TestSearchMessagesFallsBackToTheMatchWhenFetchFails(t *testing.T) {
 	f := newFake(t)
-	f.searchPages("search.messages", 1, []any{match(general, jan1, "from the *index*")})
+	f.searchPages("search.messages", 1, []any{withIndexFile(match(general, jan1, "from the *index*"), "F1")})
 	f.on("conversations.history", func(map[string]any) (map[string]any, error) { return apiError("channel_not_found") })
 
 	res := mustSearch(t, f, options(t, KindMessages, "hello"))
 	if len(res.Messages) != 1 || !strings.Contains(res.Messages[0].Content, "index") || res.Messages[0].Author.UserID != "U11111111" {
 		t.Fatalf("messages = %+v, want the match rendered rather than dropped", res.Messages)
 	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "1 message(s) could not be fetched in full") || !strings.Contains(res.Warnings[0], "channel_not_found") {
+	if w := strings.Join(res.Warnings, "\n"); !strings.Contains(w, "1 message(s) could not be fetched in full") || !strings.Contains(w, "channel_not_found") {
 		t.Errorf("warnings = %q", res.Warnings)
 	}
 }
 
 func TestSearchMessagesAuthErrorIsNotSwallowed(t *testing.T) {
 	f := newFake(t)
-	f.searchPages("search.messages", 1, []any{match(general, jan1, "a")})
+	f.searchPages("search.messages", 1, []any{withIndexFile(match(general, jan1, "a"), "F1")})
 	f.on("conversations.history", func(map[string]any) (map[string]any, error) { return apiError("invalid_auth") })
 
 	_, err := Search(t.Context(), f.client(), options(t, KindMessages, "hello"))
@@ -580,7 +585,7 @@ func TestSearchStopsFetchingMatchesOnceRateLimited(t *testing.T) {
 	f := newFake(t)
 	var matches []any
 	for i := range 20 {
-		matches = append(matches, match(general, jan1+i, "from the index"))
+		matches = append(matches, withIndexFile(match(general, jan1+i, "from the index"), "F1"))
 	}
 	f.searchPages("search.messages", 20, matches)
 	f.on("conversations.history", func(map[string]any) (map[string]any, error) {
@@ -594,7 +599,22 @@ func TestSearchStopsFetchingMatchesOnceRateLimited(t *testing.T) {
 	if n := len(f.callsTo("conversations.history")); n > fetchConcurrency {
 		t.Errorf("%d conversations.history calls after being rate limited, want at most %d", n, fetchConcurrency)
 	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "20 message(s) could not be fetched in full") {
+	if w := strings.Join(res.Warnings, "\n"); !strings.Contains(w, "20 message(s) could not be fetched in full") {
 		t.Errorf("warnings = %q", res.Warnings)
+	}
+}
+
+func TestSearchMessagesThreadReplyFromTheMatch(t *testing.T) {
+	f := newFake(t)
+	reply := match(general, jan1+1, "a reply")
+	reply["permalink"] = fmt.Sprintf("https://test.slack.com/archives/%s/p%d000100?thread_ts=%s&cid=%s", general, jan1+1, ts(jan1), general)
+	f.searchPages("search.messages", 1, []any{reply})
+
+	res := mustSearch(t, f, options(t, KindMessages, "hello"))
+	if len(res.Messages) != 1 || res.Messages[0].Content != "a reply" {
+		t.Fatalf("messages = %+v", res.Messages)
+	}
+	if n := len(f.callsTo("conversations.history")) + len(f.callsTo("conversations.replies")); n != 0 {
+		t.Errorf("%d fetch calls, want none", n)
 	}
 }
