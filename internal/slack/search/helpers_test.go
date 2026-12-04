@@ -152,6 +152,13 @@ func withFile(m map[string]any, file map[string]any) map[string]any {
 	return m
 }
 
+// withIndexFile gives a search match a file as the search index has it:
+// an ID and a type, but no download URL. Such a match is fetched in full.
+func withIndexFile(m map[string]any, id string) map[string]any {
+	m["files"] = []any{map[string]any{"id": id, "name": id + "-name", "mimetype": "image/png"}}
+	return m
+}
+
 func slackFile(id, mimetype string) map[string]any {
 	return map[string]any{
 		"id":                   id,

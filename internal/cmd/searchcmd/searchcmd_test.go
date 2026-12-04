@@ -168,9 +168,13 @@ func TestSearchMessagesEndToEnd(t *testing.T) {
 		return map[string]any{"messages": map[string]any{
 			"matches": []any{
 				map[string]any{
-					"ts":        "1767268800.000100",
-					"text":      "smoke tests failed",
-					"username":  "ci",
+					"ts":       "1767268800.000100",
+					"text":     "smoke tests failed",
+					"username": "ci",
+					"user":     "U11111111",
+					// The index has the file, but not its download URL:
+					// the message is fetched in full.
+					"files":     []any{map[string]any{"id": "F1", "name": "run.log"}},
 					"channel":   map[string]any{"id": "C12345678", "name": "alerts"},
 					"permalink": "https://workspace.slack.com/archives/C12345678/p1767268800000100?thread_ts=1767268700.000100&cid=C12345678",
 				},

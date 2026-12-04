@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	// maxExamined bounds how many search matches one search fetches in
-	// full while looking for --limit results that pass the content-type
-	// filter: each costs at least one API call.
+	// maxExamined bounds how many search matches one search examines
+	// while looking for --limit results that pass the content-type
+	// filter: a match with files costs at least one API call.
 	maxExamined = 1000
 	// historyPageSize is the conversations.history page size, as Slack
 	// recommends.
@@ -172,12 +172,36 @@ func (s *searcher) refs(ctx context.Context, matches []map[string]any, seen map[
 	return out, nil
 }
 
-// fetch loads the messages refs point at, a few at a time. A message that
-// cannot be fetched (deleted meanwhile, rate limit …) is not dropped: it
-// is rendered from the search match instead.
+// needsFetch reports whether a search match must be fetched in full. The
+// match already has the text, attachments, author and permalink; only its
+// files are incomplete (no download URLs, sizes or modes). Fetching every
+// match cost one to three calls each, and a search of 100 matches burst
+// hundreds of requests at Slack.
+func needsFetch(raw map[string]any) bool {
+	return len(jsonx.Slice(raw["files"])) > 0 || strings.TrimSpace(jsonx.Str(raw["text"])) == ""
+}
+
+// fromMatch renders a message from its search match. A thread reply's
+// match has no thread_ts: its permalink names the thread.
+func fromMatch(r ref) messages.Message {
+	msg := messages.ParseMessage(r.ChannelID, r.raw)
+	if msg.ThreadTS == "" && r.ThreadTSHint != "" && r.ThreadTSHint != msg.TS {
+		msg.ThreadTS = r.ThreadTSHint
+	}
+	return msg
+}
+
+// fetch loads the messages refs point at, a few at a time, using the
+// search match itself when it is complete enough. A message that cannot
+// be fetched (deleted meanwhile, rate limit …) is not dropped: it is
+// rendered from the search match instead.
 func (s *searcher) fetch(ctx context.Context, refs []ref) ([]messages.Message, error) {
 	out := make([]messages.Message, len(refs))
 	err := forEach(ctx, len(refs), fetchConcurrency, func(ctx context.Context, i int) error {
+		if !needsFetch(refs[i].raw) {
+			out[i] = fromMatch(refs[i])
+			return nil
+		}
 		var msg messages.Message
 		// The rate limit that stopped the fetching, if any.
 		_, err := s.fetchLimited.Skipped()
