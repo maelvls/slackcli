@@ -23,6 +23,7 @@ import (
 
 	"github.com/maelvls/slackcli/internal/audit"
 	"github.com/maelvls/slackcli/internal/jsonx"
+	"github.com/maelvls/slackcli/internal/netgate"
 	"github.com/maelvls/slackcli/internal/slackapi"
 )
 
@@ -253,6 +254,9 @@ func dial(ctx context.Context, client *slackapi.Client) (*websocket.Conn, error)
 		return nil, fmt.Errorf("opening the real-time connection to %s: invalid address", u.Host)
 	}
 	config.Header = header
+	if err := netgate.Check(u.Host); err != nil {
+		return nil, &unreachableError{err}
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, slackapi.APITimeout())
 	defer cancel()
 	start := time.Now()

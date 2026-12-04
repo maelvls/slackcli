@@ -23,6 +23,7 @@ import (
 
 	"github.com/maelvls/slackcli/internal/appinfo"
 	"github.com/maelvls/slackcli/internal/audit"
+	"github.com/maelvls/slackcli/internal/netgate"
 	"github.com/maelvls/slackcli/internal/trace"
 )
 
@@ -194,6 +195,11 @@ func New(auth Auth, workspaceURL string, opts ...Option) *Client {
 	if c.httpClient == nil {
 		c.httpClient = &http.Client{}
 	}
+	// Nothing reaches Slack while the VPN is down (see netgate): API
+	// calls, downloads and uploads all go through this client.
+	gated := *c.httpClient
+	gated.Transport = netgate.Transport(gated.Transport)
+	c.httpClient = &gated
 	if c.userAgent == "" {
 		c.userAgent = defaultUserAgent(auth)
 	}
@@ -487,6 +493,11 @@ func (c *Client) callOnce(ctx context.Context, method string, params map[string]
 				span.Fail("no answer after " + timeout.String())
 				rec.done(0, nil, "timeout")
 				return nil, &TimeoutError{Method: method, Timeout: timeout}
+			}
+			if netgate.IsDown(err) {
+				span.Fail("VPN down")
+				rec.done(0, nil, netgate.AuditCode)
+				return nil, &NetworkError{Method: method, Err: err}
 			}
 			span.Fail("network error")
 			rec.done(0, nil, "network")
