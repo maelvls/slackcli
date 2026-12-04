@@ -239,6 +239,7 @@ This lowers the risk; it does not remove it. Slack may look at more than headers
 | `SLACKCLI_COMMAND_TIMEOUT_MS` | Time limit of a command (default 30000). `watch`, `inbox wait`, `message wait`, `message compose` and uploads (`message send --attach`, `message draft create/update --attach`) have none. |
 | `SLACKCLI_API_TIMEOUT_MS` | Time limit of one Slack request (default 20000). An upload fails when no byte of the file is sent for that long, or when no answer comes within 2 minutes (or that long, if longer) after the last one. |
 | `SLACKCLI_RATE_LIMIT_MAX_WAIT_MS` | How long to wait and retry when Slack rate-limits (default 0: fail at once). |
+| `SLACKCLI_REQUIRE_VPN` | On macOS, slackcli sends nothing to Slack while the VPN tunnel is down (no `utun` interface that is up with a non-link-local IPv4): Slack signs the whole session out, desktop app and phone included, when the cookie shows up from a new address. The request fails with `vpn_down` in the audit log; `message wait`, `inbox wait` and `watch` keep waiting until the VPN is back. `0` turns the check off. |
 | `SLACKCLI_KEYCHAIN_TIMEOUT_MS` | Time limit of a macOS keychain call (default 3000). |
 | `SLACKCLI_DEBUG` | Set to 1 to trace every Slack call and wait on stderr, with durations (see [Output](#output)). |
 | `SLACKCLI_USER_AGENT` | The User-Agent of every request, instead of the one chosen (see [Browser sessions and the User-Agent](#browser-sessions-and-the-user-agent)). |
