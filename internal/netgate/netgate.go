@@ -13,8 +13,12 @@
 // The check is local and cheap: on macOS the tunnel is up when a utun
 // interface has an IPv4 address that is not link-local (GlobalProtect gives
 // the tunnel one from the corporate range; the system's other utun
-// interfaces only have IPv6 link-local addresses). Elsewhere, and when
-// SLACKCLI_REQUIRE_VPN is 0, false, no or off, nothing is checked.
+// interfaces only have IPv6 link-local addresses).
+//
+// By default the check only applies on a Mac where GlobalProtect is
+// installed: a personal Mac with no VPN keeps working. SLACKCLI_REQUIRE_VPN
+// set to 1, true, yes or on applies it anyway; 0, false, no or off turns it
+// off. It never applies outside macOS.
 package netgate
 
 import (
@@ -22,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -63,6 +68,13 @@ func IsDown(err error) bool {
 // Probe reports whether the VPN tunnel is up. It is a variable for tests.
 var Probe = tunnelUp
 
+// vpnInstalled reports whether GlobalProtect is installed, which is what
+// makes the check apply by default. It is a variable for tests.
+var vpnInstalled = func() bool {
+	_, err := os.Stat("/Applications/GlobalProtect.app")
+	return err == nil
+}
+
 // activeInTests turns the check on inside test binaries, where it is off so
 // that the tests of other packages do not depend on the VPN of the machine
 // they run on.
@@ -80,8 +92,10 @@ func enabled() bool {
 	switch strings.ToLower(v) {
 	case "0", "false", "no", "off":
 		return false
+	case "1", "true", "yes", "on":
+		return true
 	}
-	return true
+	return vpnInstalled()
 }
 
 // Check returns a DownError when a request to host must not be sent.

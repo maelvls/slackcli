@@ -15,10 +15,25 @@ func gate(t *testing.T, up bool) {
 		t.Skip("the VPN is only checked on macOS")
 	}
 	activeInTests = true
-	probe := Probe
+	probe, installed := Probe, vpnInstalled
 	Probe = func() bool { return up }
-	t.Cleanup(func() { activeInTests, Probe = false, probe })
+	vpnInstalled = func() bool { return true }
+	t.Cleanup(func() { activeInTests, Probe, vpnInstalled = false, probe, installed })
 	t.Setenv("SLACKCLI_REQUIRE_VPN", "")
+}
+
+// A Mac without GlobalProtect (a personal one) is not checked, unless
+// SLACKCLI_REQUIRE_VPN asks for it.
+func TestCheckWithoutGlobalProtect(t *testing.T) {
+	gate(t, false)
+	vpnInstalled = func() bool { return false }
+	if err := Check("kubernetes.slack.com"); err != nil {
+		t.Errorf("Check without GlobalProtect = %v, want nil", err)
+	}
+	t.Setenv("SLACKCLI_REQUIRE_VPN", "1")
+	if err := Check("kubernetes.slack.com"); !IsDown(err) {
+		t.Errorf("Check with SLACKCLI_REQUIRE_VPN=1 = %v, want a DownError", err)
+	}
 }
 
 func TestCheck(t *testing.T) {
