@@ -3,6 +3,7 @@ package inbox
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,14 +38,45 @@ type Waiter struct {
 	// kinds holds the kind of conversation (KindDM, KindMPIM or
 	// "channel") of the channels whose events did not say.
 	kinds map[string]string
-	// guessed holds the conversations of kinds that could not be looked
-	// up, taken for channels until the next reconnection.
-	guessed map[string]bool
+	// guessed holds, for the conversations of kinds that could not be
+	// looked up (taken for channels), when to ask about them again.
+	guessed map[string]time.Time
+	// failed holds the conversations whose lookup failed in a way that
+	// may pass (a rate limit): the error is returned again, without a
+	// call, until the time it holds.
+	failed map[string]lookupFailure
+	// countsDue says that users.counts is to be read (again) at the next
+	// lookup, not before countsAfter: at the first one, after a
+	// reconnection, and a while after it failed.
+	countsDue   bool
+	countsAfter time.Time
 	// names holds the channel names looked up, for as long as the Waiter
 	// lives: the on-disk cache (Options.Names) is only asked the first
 	// time a channel is seen.
 	names map[string]string
+	// now is time.Now, but in tests.
+	now func() time.Time
 }
+
+// lookupFailure is a failed conversations.info call of kind, returned
+// again until until.
+type lookupFailure struct {
+	until time.Time
+	err   error
+}
+
+const (
+	// guessTTL is how long a conversation that Slack refused to describe
+	// is taken for a channel: a group DM made a moment ago can answer
+	// channel_not_found.
+	guessTTL = 5 * time.Minute
+	// failTTL is how long a lookup that failed in a way that may pass is
+	// not tried again.
+	failTTL = 30 * time.Second
+	// countsRetry is how long after a failed users.counts it is read
+	// again.
+	countsRetry = 2 * time.Minute
+)
 
 // NewWaiter returns a Waiter for which only the messages strictly after
 // the Slack timestamp after count. opts.Since is ignored: it is after.
@@ -61,27 +93,35 @@ func NewWaiter(ctx context.Context, client *slackapi.Client, after string, opts 
 		return nil, err
 	}
 	f.after = after
-	w := &Waiter{f: f, opts: opts, threads: map[string]bool{}, kinds: map[string]string{}, names: map[string]string{}}
-	if err := w.loadKinds(ctx); err != nil {
-		return nil, err
+	// users.counts is read at the first lookup, not here: the stream
+	// connects without waiting for it.
+	return &Waiter{f: f, opts: opts, threads: map[string]bool{}, kinds: map[string]string{}, names: map[string]string{}, countsDue: true}, nil
+}
+
+func (w *Waiter) clock() time.Time {
+	if w.now != nil {
+		return w.now()
 	}
-	return w, nil
+	return time.Now()
 }
 
 // loadKinds fills kinds from users.counts, in one call: a C… ID can be a
 // channel or a group DM, and asking conversations.info for each channel
 // as its first message arrives would stall the stream on rate limits in a
 // busy workspace. The conversations it does not list (joined since) are
-// looked up by kind. It is best effort: only an error that must end the
-// command is returned.
+// looked up by kind. It is best effort: when it fails, it is tried again
+// countsRetry later, and only an error that must end the command is
+// returned.
 func (w *Waiter) loadKinds(ctx context.Context) error {
 	entries, err := channels.UsersCounts(ctx, w.f.client)
 	if err != nil {
 		if enrich.MustAbort(ctx, err) {
 			return err
 		}
+		w.countsDue, w.countsAfter = true, w.clock().Add(countsRetry)
 		return nil
 	}
+	w.countsDue = false
 	for _, e := range entries {
 		switch e.Kind {
 		case channels.CountsMPIM:
@@ -94,9 +134,11 @@ func (w *Waiter) loadKinds(ctx context.Context) error {
 }
 
 // Reconnected forgets which threads the caller was known not to have
-// posted in: they may have posted while the stream was down; and the
-// kinds of the conversations that could not be looked up, so that they
-// are asked about again. It must not run alongside Message (call it from
+// posted in: they may have posted while the stream was down; the kinds of
+// the conversations that could not be looked up, so that they are asked
+// about again; and has users.counts read again at the next lookup, for
+// the conversations that changed kind (a group DM made a private
+// channel). It must not run alongside Message (call it from
 // rtm.Options.OnConnect).
 func (w *Waiter) Reconnected() {
 	for key, posted := range w.threads {
@@ -108,6 +150,8 @@ func (w *Waiter) Reconnected() {
 		delete(w.kinds, id)
 	}
 	clear(w.guessed)
+	clear(w.failed)
+	w.countsDue, w.countsAfter = true, time.Time{}
 }
 
 // Me is the caller's user ID.
@@ -212,9 +256,8 @@ func (w *Waiter) skip(ctx context.Context, err error) error {
 
 // kind returns the kind of conversation of a message event: what the
 // event says, else what its ID says (D… is a DM), else what users.counts
-// said when the Waiter started (loadKinds), else what conversations.info
-// says: a C… ID is a channel or, for the group DMs made since 2021, a
-// group DM.
+// said (loadKinds), else what conversations.info says: a C… ID is a
+// channel or, for the group DMs made since 2021, a group DM.
 func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any) (string, error) {
 	switch jsonx.Str(raw["channel_type"]) {
 	case "im":
@@ -227,22 +270,49 @@ func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any)
 	if strings.HasPrefix(channelID, "D") {
 		return KindDM, nil
 	}
+	now := w.clock()
+	if w.countsDue && !now.Before(w.countsAfter) {
+		if err := w.loadKinds(ctx); err != nil {
+			return "", err
+		}
+	}
 	if kind, ok := w.kinds[channelID]; ok {
-		return kind, nil
+		until, guessed := w.guessed[channelID]
+		if !guessed || now.Before(until) {
+			return kind, nil
+		}
+		delete(w.kinds, channelID)
+		delete(w.guessed, channelID)
+	}
+	if f, ok := w.failed[channelID]; ok {
+		if now.Before(f.until) {
+			return "", f.err
+		}
+		delete(w.failed, channelID)
 	}
 	// Not FetchInfo: the member count it asks for is of no use here.
 	resp, err := w.f.client.API(ctx, "conversations.info", map[string]any{"channel": channelID})
 	if err != nil {
-		if w.skip(ctx, err) == nil {
-			// Cannot be looked at: taken for a channel, and not asked
-			// again for every message, until the next reconnection.
-			// evaluate skips it in turn when it cannot be read.
+		switch {
+		case lookupRefused(ctx, err):
+			// Cannot be looked at: taken for a channel, as before C IDs
+			// were looked up, and not asked again for every message for
+			// a while. evaluate reports in turn what it cannot read.
 			w.kinds[channelID] = convChannel
 			if w.guessed == nil {
-				w.guessed = map[string]bool{}
+				w.guessed = map[string]time.Time{}
 			}
-			w.guessed[channelID] = true
+			w.guessed[channelID] = now.Add(guessTTL)
 			return convChannel, nil
+		case slackapi.IsTransient(err) && ctx.Err() == nil:
+			// The caller looks for the message later; the messages that
+			// follow in a burst do not ask again meanwhile.
+			err = fmt.Errorf("looking up conversation %s: %w", channelID, err)
+			if w.failed == nil {
+				w.failed = map[string]lookupFailure{}
+			}
+			w.failed[channelID] = lookupFailure{until: now.Add(failTTL), err: err}
+			return "", err
 		}
 		return "", fmt.Errorf("looking up conversation %s: %w", channelID, err)
 	}
@@ -262,6 +332,15 @@ func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any)
 		w.names[channelID] = name
 	}
 	return kind, nil
+}
+
+// lookupRefused says whether err, from the conversations.info call of
+// kind, is Slack refusing to describe that conversation for good
+// (channel_not_found, missing_scope, not_allowed_token_type …), and not a
+// cancellation, dead credentials, a rate limit or a failure that may pass.
+func lookupRefused(ctx context.Context, err error) bool {
+	var api *slackapi.APIError
+	return errors.As(err, &api) && !enrich.MustAbortRequired(ctx, err) && !slackapi.IsTransient(err)
 }
 
 // name returns the name of a channel. A name is an enrichment: the error
