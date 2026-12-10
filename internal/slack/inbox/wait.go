@@ -3,6 +3,7 @@ package inbox
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -233,10 +234,11 @@ func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any)
 	// Not FetchInfo: the member count it asks for is of no use here.
 	resp, err := w.f.client.API(ctx, "conversations.info", map[string]any{"channel": channelID})
 	if err != nil {
-		if w.skip(ctx, err) == nil {
-			// Cannot be looked at: taken for a channel, and not asked
-			// again for every message, until the next reconnection.
-			// evaluate skips it in turn when it cannot be read.
+		if lookupRefused(ctx, err) {
+			// Cannot be looked at: taken for a channel, as before C IDs
+			// were looked up, and not asked again for every message,
+			// until the next reconnection. evaluate reports in turn what
+			// it cannot read.
 			w.kinds[channelID] = convChannel
 			if w.guessed == nil {
 				w.guessed = map[string]bool{}
@@ -262,6 +264,15 @@ func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any)
 		w.names[channelID] = name
 	}
 	return kind, nil
+}
+
+// lookupRefused says whether err, from the conversations.info call of
+// kind, is Slack refusing to describe that conversation for good
+// (channel_not_found, missing_scope, not_allowed_token_type …), and not a
+// cancellation, dead credentials, a rate limit or a failure that may pass.
+func lookupRefused(ctx context.Context, err error) bool {
+	var api *slackapi.APIError
+	return errors.As(err, &api) && !enrich.MustAbortRequired(ctx, err) && !slackapi.IsTransient(err)
 }
 
 // name returns the name of a channel. A name is an enrichment: the error

@@ -15,6 +15,11 @@ func TestWaiterKind(t *testing.T) {
 		"C0CHAN0001": {"id": "C0CHAN0001", "name": "general", "is_channel": true},
 		"G0MPIM0001": {"id": "G0MPIM0001", "is_mpim": true},
 	}
+	refusals := map[string]string{
+		"C0GONE0001": "channel_not_found",
+		"C0SCOP0001": "missing_scope",
+		"C0TOKN0001": "not_allowed_token_type",
+	}
 	lookups := map[string]int{}
 	client := slackapi.NewFake(func(_ context.Context, method string, params map[string]any) (map[string]any, error) {
 		if method != "conversations.info" {
@@ -22,8 +27,8 @@ func TestWaiterKind(t *testing.T) {
 		}
 		id := params["channel"].(string)
 		lookups[id]++
-		if id == "C0GONE0001" {
-			return map[string]any{"ok": false, "error": "channel_not_found"}, nil
+		if code := refusals[id]; code != "" {
+			return map[string]any{"ok": false, "error": code}, nil
 		}
 		return map[string]any{"ok": true, "channel": infos[id]}, nil
 	})
@@ -42,6 +47,9 @@ func TestWaiterKind(t *testing.T) {
 		// Cannot be looked at: taken for a channel, and not asked again.
 		{channel: "C0GONE0001", want: convChannel, wantLookups: 1},
 		{channel: "C0GONE0001", want: convChannel, wantLookups: 1},
+		// Not allowed to look, for good: the same.
+		{channel: "C0SCOP0001", want: convChannel, wantLookups: 1},
+		{channel: "C0TOKN0001", want: convChannel, wantLookups: 1},
 	}
 	for _, tt := range tests {
 		raw := map[string]any{}
@@ -126,5 +134,25 @@ func TestWaiterLoadKinds(t *testing.T) {
 	}
 	if len(info) != 1 {
 		t.Errorf("looked up %v, want C0MPIM0001 once", info)
+	}
+}
+
+// Dead credentials, a rate limit and a Slack failure are not a refusal:
+// kind returns them (to re-import the credentials, or to catch up later)
+// and guesses nothing.
+func TestWaiterKindErrors(t *testing.T) {
+	for _, code := range []string{"invalid_auth", "ratelimited", "internal_error"} {
+		t.Run(code, func(t *testing.T) {
+			client := slackapi.NewFake(func(context.Context, string, map[string]any) (map[string]any, error) {
+				return map[string]any{"ok": false, "error": code}, nil
+			})
+			w := &Waiter{f: &fetcher{client: client}, kinds: map[string]string{}, names: map[string]string{}}
+			if _, err := w.kind(context.Background(), "C0CHAN0001", map[string]any{}); err == nil {
+				t.Errorf("kind = nil error, want %s", code)
+			}
+			if _, cached := w.kinds["C0CHAN0001"]; cached {
+				t.Errorf("kind cached after %s", code)
+			}
+		})
 	}
 }
