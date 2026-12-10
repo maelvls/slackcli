@@ -174,7 +174,8 @@ func (w *Waiter) skip(ctx context.Context, err error) error {
 
 // kind returns the kind of conversation of a message event: what the
 // event says, else what its ID says (D… is a DM), else what
-// conversations.info says.
+// conversations.info says: a C… ID is a channel or, for the group DMs made
+// since 2021, a group DM.
 func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any) (string, error) {
 	switch jsonx.Str(raw["channel_type"]) {
 	case "im":
@@ -184,11 +185,8 @@ func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any)
 	case "channel", "group":
 		return convChannel, nil
 	}
-	switch {
-	case strings.HasPrefix(channelID, "D"):
+	if strings.HasPrefix(channelID, "D") {
 		return KindDM, nil
-	case strings.HasPrefix(channelID, "C"):
-		return convChannel, nil
 	}
 	if kind, ok := w.kinds[channelID]; ok {
 		return kind, nil
