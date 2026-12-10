@@ -62,6 +62,18 @@ func TestWaiterKind(t *testing.T) {
 	if w.names["C0CHAN0001"] != "general" {
 		t.Errorf("name of C0CHAN0001 = %q, want general", w.names["C0CHAN0001"])
 	}
+
+	// A reconnection asks again about what could not be looked up, and
+	// only that.
+	w.Reconnected()
+	for _, id := range []string{"C0GONE0001", "C0MPIM0001"} {
+		if _, err := w.kind(context.Background(), id, map[string]any{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lookups["C0GONE0001"] != 2 || lookups["C0MPIM0001"] != 1 {
+		t.Errorf("after Reconnected, lookups = %v, want C0GONE0001 again and C0MPIM0001 not", lookups)
+	}
 }
 
 // The conversations users.counts lists at the start cost no lookup when

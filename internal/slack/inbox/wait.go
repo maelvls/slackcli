@@ -37,6 +37,9 @@ type Waiter struct {
 	// kinds holds the kind of conversation (KindDM, KindMPIM or
 	// "channel") of the channels whose events did not say.
 	kinds map[string]string
+	// guessed holds the conversations of kinds that could not be looked
+	// up, taken for channels until the next reconnection.
+	guessed map[string]bool
 	// names holds the channel names looked up, for as long as the Waiter
 	// lives: the on-disk cache (Options.Names) is only asked the first
 	// time a channel is seen.
@@ -91,14 +94,20 @@ func (w *Waiter) loadKinds(ctx context.Context) error {
 }
 
 // Reconnected forgets which threads the caller was known not to have
-// posted in: they may have posted while the stream was down. It must not
-// run alongside Message (call it from rtm.Options.OnConnect).
+// posted in: they may have posted while the stream was down; and the
+// kinds of the conversations that could not be looked up, so that they
+// are asked about again. It must not run alongside Message (call it from
+// rtm.Options.OnConnect).
 func (w *Waiter) Reconnected() {
 	for key, posted := range w.threads {
 		if !posted {
 			delete(w.threads, key)
 		}
 	}
+	for id := range w.guessed {
+		delete(w.kinds, id)
+	}
+	clear(w.guessed)
 }
 
 // Me is the caller's user ID.
@@ -226,14 +235,21 @@ func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any)
 	if err != nil {
 		if w.skip(ctx, err) == nil {
 			// Cannot be looked at: taken for a channel, and not asked
-			// again for every message. evaluate skips it in turn when it
-			// cannot be read.
+			// again for every message, until the next reconnection.
+			// evaluate skips it in turn when it cannot be read.
 			w.kinds[channelID] = convChannel
+			if w.guessed == nil {
+				w.guessed = map[string]bool{}
+			}
+			w.guessed[channelID] = true
 			return convChannel, nil
 		}
 		return "", fmt.Errorf("looking up conversation %s: %w", channelID, err)
 	}
 	ch := jsonx.Map(resp["channel"])
+	if jsonx.Str(ch["id"]) == "" {
+		return "", fmt.Errorf("looking up conversation %s: conversations.info returned no channel", channelID)
+	}
 	kind := convChannel
 	switch {
 	case jsonx.Bool(ch["is_im"]):
