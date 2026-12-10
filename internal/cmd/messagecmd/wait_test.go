@@ -221,3 +221,59 @@ func TestWaitRejectsBadFlags(t *testing.T) {
 	h.mustFail("--timeout must be a positive duration", "wait", testURL, "--timeout", "-1m")
 	h.mustFail("--ts", "wait", "#general")
 }
+
+// Waiting on a reply in a channel thread watches the thread only: a
+// top-level post in the channel is rarely its answer (issue #51). DMs,
+// group DMs, root messages and --include-channel still watch both.
+func TestWaitOnAThreadReply(t *testing.T) {
+	const replyTS = "1770165200.000001"
+	tests := []struct {
+		name, channel string
+		mpim          bool
+		root          bool
+		args          []string
+		wantHistory   bool
+	}{
+		{name: "reply in a channel", channel: "C12345678"},
+		{name: "reply in a private G channel", channel: "G12345678"},
+		{name: "reply in a group DM", channel: "G12345678", mpim: true, wantHistory: true},
+		{name: "reply in a DM", channel: "D12345678", wantHistory: true},
+		{name: "root message in a channel", channel: "C12345678", root: true, wantHistory: true},
+		{name: "--include-channel", channel: "C12345678", args: []string{"--include-channel"}, wantHistory: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.fixtures["conversations.info"] = func(p map[string]any) (map[string]any, error) {
+				return map[string]any{"ok": true, "channel": map[string]any{"id": p["channel"], "is_mpim": tt.mpim}}, nil
+			}
+			h.replies(
+				map[string]any{"ts": testTS, "thread_ts": testTS, "user": "U1", "text": "question?", "reply_count": 2},
+				map[string]any{"ts": replyTS, "thread_ts": testTS, "user": "U1", "text": "my reply"},
+				map[string]any{"ts": "1770165400.000001", "thread_ts": testTS, "user": "U2", "text": "in the thread"},
+			)
+			h.history(msg("1770165300.000001", "B1", "daily report"))
+
+			url := testWorkspace + "/archives/" + tt.channel + "/p1770165200000001?thread_ts=" + testTS + "&cid=" + tt.channel
+			if tt.root {
+				url = testWorkspace + "/archives/" + tt.channel + "/p1770165109628379"
+			}
+			got := h.mustRun(append([]string{"wait", url, "--no-download", "--after", replyTS}, tt.args...)...)
+
+			var contents []string
+			for _, m := range got["messages"].([]any) {
+				contents = append(contents, m.(map[string]any)["content"].(string))
+			}
+			want := []string{"in the thread"}
+			if tt.wantHistory {
+				want = []string{"daily report", "in the thread"}
+			}
+			if fmt.Sprint(contents) != fmt.Sprint(want) {
+				t.Errorf("messages = %q, want %q", contents, want)
+			}
+			if n := len(h.callsTo("conversations.history")); (n > 0) != tt.wantHistory {
+				t.Errorf("%d history calls, want history: %v", n, tt.wantHistory)
+			}
+		})
+	}
+}
