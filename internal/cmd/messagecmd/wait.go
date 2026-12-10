@@ -5,12 +5,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/maelvls/slackcli/internal/clictx"
 	"github.com/maelvls/slackcli/internal/cmd/cmdutil"
+	"github.com/maelvls/slackcli/internal/jsonx"
+	"github.com/maelvls/slackcli/internal/slack/channels"
 	"github.com/maelvls/slackcli/internal/slack/messages"
 	"github.com/maelvls/slackcli/internal/slack/slackurl"
 	"github.com/maelvls/slackcli/internal/slack/users"
@@ -26,9 +29,10 @@ var wakeStep = 5 * time.Second
 
 type waitOptions struct {
 	readOptions
-	after    string
-	interval time.Duration
-	timeout  time.Duration
+	after          string
+	interval       time.Duration
+	timeout        time.Duration
+	includeChannel bool
 }
 
 // waitResult is the output of "wait": that of "list", plus timed_out.
@@ -53,8 +57,11 @@ channel or a user ID (the DM with that user) combined with --ts.
 
 New messages are those after the message (or after --after) in its thread,
 and at the top level of its conversation, so that both a reply in the
-thread and a new message in a DM count. Your own messages count too.
-Messages already posted when the command starts are printed at once.
+thread and a new message in a DM count. When the message is a reply in a
+channel thread, only the thread is watched: a top-level post in the
+channel is rarely the answer to it (--include-channel watches the channel
+too). Your own messages count too. Messages already posted when the
+command starts are printed at once.
 
 It asks Slack every --interval (1m by default), and keeps trying when
 Slack cannot be reached (closed lid, network down, rate limit, Slack
@@ -80,6 +87,7 @@ interrupted.`,
 	f.StringVar(&opts.ts, "ts", "", cmdutil.MessageTSUsage)
 	f.StringVar(&opts.after, "after", "", "Only messages after this ts (by default, after the message itself): to wait again after a timeout")
 	f.DurationVar(&opts.interval, "interval", defaultWaitInterval, "How long to wait between two polls (at least 1s)")
+	f.BoolVar(&opts.includeChannel, "include-channel", false, "When the message is a reply in a channel thread, also wake on top-level posts in the channel (always done in DMs and group DMs, and for a top-level message)")
 	f.DurationVar(&opts.timeout, "timeout", 0, "Give up after this long, such as 30m or 2h (0: wait until something is posted or the command is interrupted)")
 	return clictx.NoTimeout(cmd)
 }
@@ -123,9 +131,26 @@ func (c *command) runWait(cmd *cobra.Command, targetInput string, opts waitOptio
 	}
 	channelID := target.Ref.ChannelID
 	failing := false
+	// withHistory says whether top-level messages count, decided at the
+	// first poll that gets the thread (nil until then).
+	var withHistory *bool
+	if opts.includeChannel {
+		withHistory = new(true)
+	}
 	for {
 		result, err := cmdutil.WithTarget(ctx, c.rt, target, func(loc cmdutil.Located) (waitResult, error) {
-			msgs, err := fetchAfter(ctx, loc, rootTS, after, opts.includeReactions)
+			thread, err := messages.FetchThread(ctx, loc.Client, loc.ChannelID, rootTS, opts.includeReactions)
+			if err != nil {
+				return waitResult{ChannelID: loc.ChannelID}, err
+			}
+			if withHistory == nil {
+				watch, err := watchHistory(ctx, loc, ts, thread)
+				if err != nil {
+					return waitResult{ChannelID: loc.ChannelID}, err
+				}
+				withHistory = &watch
+			}
+			msgs, err := fetchAfter(ctx, loc, thread, after, *withHistory, opts.includeReactions)
 			if err != nil || len(msgs) == 0 {
 				return waitResult{ChannelID: loc.ChannelID}, err
 			}
@@ -187,19 +212,53 @@ func (c *command) sleepUntil(ctx context.Context, t time.Time) error {
 	}
 }
 
-// fetchAfter returns the messages after the ts after, oldest first: those
-// of the thread rootTS, and those at the top level of the conversation. A
-// page of history holds at most MaxHistoryLimit messages, the newest ones:
-// after a long wait in a busy channel, it pages back with Latest while
-// older messages are left (HasMore), so that the first answer is not left
-// out.
-func fetchAfter(ctx context.Context, loc cmdutil.Located, rootTS, after string, includeReactions bool) ([]messages.Message, error) {
-	all, err := messages.FetchThread(ctx, loc.Client, loc.ChannelID, rootTS, includeReactions)
-	if err != nil {
-		return nil, err
+// watchHistory says whether the top-level messages of the conversation
+// count as an answer to the message ts, given its thread: they do, unless
+// the message is a reply in the thread of a channel (not a DM or a group
+// DM), where a top-level post is almost never the answer.
+func watchHistory(ctx context.Context, loc cmdutil.Located, ts string, thread []messages.Message) (bool, error) {
+	if !isReply(ts, thread) || strings.HasPrefix(loc.ChannelID, "D") {
+		return true, nil
 	}
+	// The ID does not tell a group DM from a channel: recent group DMs have
+	// C IDs, as channels do, and old ones G IDs, as do the private channels
+	// made before 2021.
+	ch, err := channels.FetchInfo(ctx, loc.Client, loc.ChannelID)
+	switch {
+	case err == nil:
+		return jsonx.Bool(ch["is_mpim"]), nil
+	case slackapi.IsTransient(err), slackapi.IsAuthError(err), ctx.Err() != nil:
+		// Retried at the next poll, or after re-importing credentials.
+		return false, err
+	}
+	// Not allowed to look: watch both, as before, rather than miss the
+	// answer.
+	return true, nil
+}
+
+// isReply says whether the message ts is a reply in the thread (and not
+// its root, nor a message without a thread).
+func isReply(ts string, thread []messages.Message) bool {
+	for _, m := range thread {
+		if m.TS == ts {
+			return m.ThreadTS != "" && m.ThreadTS != ts
+		}
+	}
+	// Left out of what Slack returned: a reply, if the thread is that of
+	// another message.
+	return len(thread) > 0 && thread[0].TS != ts
+}
+
+// fetchAfter returns the messages after the ts after, oldest first: those
+// of the thread, and with withHistory those at the top level of the
+// conversation. A page of history holds at most MaxHistoryLimit messages,
+// the newest ones: after a long wait in a busy channel, it pages back with
+// Latest while older messages are left (HasMore), so that the first answer
+// is not left out.
+func fetchAfter(ctx context.Context, loc cmdutil.Located, thread []messages.Message, after string, withHistory, includeReactions bool) ([]messages.Message, error) {
+	all := slices.Clone(thread)
 	latest := ""
-	for {
+	for withHistory {
 		page, err := messages.FetchChannelHistory(ctx, loc.Client, loc.ChannelID, messages.HistoryOptions{
 			Limit:            messages.MaxHistoryLimit,
 			Oldest:           after,
