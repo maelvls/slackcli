@@ -167,6 +167,36 @@ func Stream(ctx context.Context, client *slackapi.Client, opts Options, handle f
 	}
 }
 
+// RetrySetup runs setup, the calls a command makes before Stream (who the
+// caller is, which channel a name designates), and runs it again while it
+// fails in a way that may pass (slackapi.IsTransient: a network or a VPN
+// that is down, a rate limit, Slack failing), with the pauses and the
+// OnRetry of opts, as Stream does for the first connection. It returns
+// nil once setup succeeds, ctx's error when ctx is done, and any other
+// error at once.
+func RetrySetup(ctx context.Context, opts Options, setup func() error) error {
+	if opts.Backoff == nil {
+		opts.Backoff = backoff
+	}
+	for attempt := 1; ; attempt++ {
+		err := setup()
+		if err == nil || ctx.Err() != nil || !slackapi.IsTransient(err) {
+			return err
+		}
+		wait := opts.Backoff(attempt)
+		if opts.OnRetry != nil {
+			opts.OnRetry(err, wait)
+		}
+		pause := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return ctx.Err()
+		case <-pause.C:
+		}
+	}
+}
+
 // backoff is the pause before the attempt-th reconnection: 1s, 2s, 4s… up
 // to maxBackoff.
 func backoff(attempt int) time.Duration {
@@ -255,6 +285,8 @@ func dial(ctx context.Context, client *slackapi.Client) (*websocket.Conn, error)
 	}
 	config.Header = header
 	if err := netgate.Check(u.Host); err != nil {
+		// Audited like a dial that failed: as vpn_down.
+		recordDial(ctx, time.Now(), u.Host, err)
 		return nil, &unreachableError{err}
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, slackapi.APITimeout())
