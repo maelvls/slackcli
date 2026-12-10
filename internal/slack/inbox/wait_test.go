@@ -3,6 +3,7 @@ package inbox
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/maelvls/slackcli/internal/slackapi"
 )
@@ -22,7 +23,11 @@ func TestWaiterKind(t *testing.T) {
 	}
 	lookups := map[string]int{}
 	client := slackapi.NewFake(func(_ context.Context, method string, params map[string]any) (map[string]any, error) {
-		if method != "conversations.info" {
+		switch method {
+		case "users.counts":
+			return map[string]any{"ok": true}, nil
+		case "conversations.info":
+		default:
 			t.Fatalf("unexpected call %s", method)
 		}
 		id := params["channel"].(string)
@@ -154,5 +159,114 @@ func TestWaiterKindErrors(t *testing.T) {
 				t.Errorf("kind cached after %s", code)
 			}
 		})
+	}
+}
+
+// A refused lookup is a guess for guessTTL; a rate-limited one is not
+// tried again for failTTL, the error being returned meanwhile.
+func TestWaiterKindTTLs(t *testing.T) {
+	answers := map[string]map[string]any{
+		"C0NEWM0001": {"ok": false, "error": "channel_not_found"},
+		"C0BUSY0001": {"ok": false, "error": "ratelimited"},
+	}
+	lookups := map[string]int{}
+	client := slackapi.NewFake(func(_ context.Context, _ string, params map[string]any) (map[string]any, error) {
+		id := params["channel"].(string)
+		lookups[id]++
+		return answers[id], nil
+	})
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	w := &Waiter{f: &fetcher{client: client}, kinds: map[string]string{}, names: map[string]string{}, now: func() time.Time { return now }}
+	kind := func(id string) (string, error) { return w.kind(context.Background(), id, map[string]any{}) }
+
+	if got, err := kind("C0NEWM0001"); err != nil || got != convChannel {
+		t.Fatalf("kind(C0NEWM0001) = %q, %v, want a channel guess", got, err)
+	}
+	if _, err := kind("C0BUSY0001"); !slackapi.IsTransient(err) {
+		t.Fatalf("kind(C0BUSY0001) error = %v, want a transient one", err)
+	}
+
+	now = now.Add(failTTL / 2)
+	kind("C0NEWM0001")
+	if _, err := kind("C0BUSY0001"); !slackapi.IsTransient(err) {
+		t.Errorf("kind(C0BUSY0001) within failTTL: error = %v, want the transient one again", err)
+	}
+	if lookups["C0NEWM0001"] != 1 || lookups["C0BUSY0001"] != 1 {
+		t.Errorf("within failTTL, lookups = %v, want one each", lookups)
+	}
+
+	now = now.Add(failTTL)
+	kind("C0BUSY0001")
+	if lookups["C0BUSY0001"] != 2 {
+		t.Errorf("after failTTL, C0BUSY0001 looked up %d times, want 2", lookups["C0BUSY0001"])
+	}
+
+	// The group DM can be described now.
+	answers["C0NEWM0001"] = map[string]any{"ok": true, "channel": map[string]any{"id": "C0NEWM0001", "is_mpim": true}}
+	now = now.Add(guessTTL)
+	if got, _ := kind("C0NEWM0001"); got != KindMPIM {
+		t.Errorf("kind(C0NEWM0001) after guessTTL = %q, want %q", got, KindMPIM)
+	}
+}
+
+// users.counts is read at the first lookup, not when the Waiter is made;
+// after a failure it is read again countsRetry later, and after a
+// reconnection, which picks up a group DM made a private channel.
+func TestWaiterCountsLazy(t *testing.T) {
+	var calls []string
+	countsAnswer := map[string]any{"ok": false, "error": "ratelimited"}
+	client := slackapi.NewFake(func(_ context.Context, method string, params map[string]any) (map[string]any, error) {
+		calls = append(calls, method)
+		if method == "users.counts" {
+			return countsAnswer, nil
+		}
+		id := params["channel"].(string)
+		return map[string]any{"ok": true, "channel": map[string]any{"id": id}}, nil
+	})
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	w := &Waiter{f: &fetcher{client: client}, kinds: map[string]string{}, names: map[string]string{}, countsDue: true, now: func() time.Time { return now }}
+	kind := func(id string) string {
+		got, err := w.kind(context.Background(), id, map[string]any{})
+		if err != nil {
+			t.Fatalf("kind(%s): %v", id, err)
+		}
+		return got
+	}
+	count := func(method string) int {
+		n := 0
+		for _, c := range calls {
+			if c == method {
+				n++
+			}
+		}
+		return n
+	}
+
+	kind("D0DM000001")
+	if len(calls) != 0 {
+		t.Errorf("calls for a DM = %v, want none", calls)
+	}
+	kind("C0CHAN0001") // users.counts fails: looked up
+	now = now.Add(countsRetry / 2)
+	kind("C0CHAN0002")
+	if count("users.counts") != 1 || count("conversations.info") != 2 {
+		t.Errorf("before countsRetry, calls = %v, want users.counts once and two lookups", calls)
+	}
+
+	countsAnswer = map[string]any{"ok": true, "groups": []any{map[string]any{"id": "C0CONV0001", "is_mpim": true}}}
+	now = now.Add(countsRetry)
+	if got := kind("C0CONV0001"); got != KindMPIM || count("users.counts") != 2 {
+		t.Errorf("after countsRetry, kind = %q with calls %v, want %q from a second users.counts", got, calls, KindMPIM)
+	}
+	kind("C0CONV0001")
+	if count("users.counts") != 2 {
+		t.Errorf("users.counts read %d times once loaded, want 2", count("users.counts"))
+	}
+
+	// Made a private channel while the stream was down.
+	countsAnswer = map[string]any{"ok": true, "groups": []any{map[string]any{"id": "C0CONV0001"}}}
+	w.Reconnected()
+	if got := kind("C0CONV0001"); got != convChannel || count("users.counts") != 3 {
+		t.Errorf("after Reconnected, kind = %q with calls %v, want a channel from a third users.counts", got, calls)
 	}
 }
