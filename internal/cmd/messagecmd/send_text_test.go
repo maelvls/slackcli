@@ -12,7 +12,7 @@ func TestSendTextFlag(t *testing.T) {
 		{"send", "--text", "hello", testChannel},
 	} {
 		h.mustRun(args...)
-		h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "hello"}})
+		h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "hello", "unfurl_links": false, "unfurl_media": false}})
 	}
 
 	// Like [text], it may start with a dash and is converted to a list.

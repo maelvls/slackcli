@@ -32,8 +32,8 @@ type Options struct {
 	Workspace string
 	// ThreadTS, when set, makes the message a reply in that thread.
 	ThreadTS string
-	// NoUnfurl suppresses link and media previews.
-	NoUnfurl bool
+	// Unfurl lets Slack add link and media previews, suppressed by default.
+	Unfurl bool
 }
 
 // Compose opens the editor for target (message URL, #channel, channel ID,
@@ -154,7 +154,10 @@ the command themselves in a graphical session.`,
 	}
 	cmdutil.AddTargetWorkspaceFlag(cmd, &opts.Workspace)
 	cmd.Flags().StringVar(&opts.ThreadTS, "thread-ts", "", "Thread root ts to reply to, for channel targets and user-ID targets; redundant with a message URL target, which already says which thread to reply in and which it must not contradict")
-	cmd.Flags().BoolVar(&opts.NoUnfurl, "no-unfurl", false, "Suppress link and media previews")
+	cmd.Flags().BoolVar(&opts.Unfurl, "unfurl", false, "Let Slack add link and media previews, which are suppressed by default")
+	// --no-unfurl was the opt-in before previews were off by default.
+	cmd.Flags().BoolVar(new(bool), "no-unfurl", false, "Suppress link and media previews (the default)")
+	_ = cmd.Flags().MarkHidden("no-unfurl")
 	// [text] may start with "- ".
 	return clictx.NoTimeout(cmdutil.AllowDashText(cmd))
 }
@@ -242,7 +245,7 @@ func (c *composer) compose(ctx context.Context, targetInput, initialText string,
 		return Result{}, err
 	}
 	send := func(ctx context.Context, text string) (sentMessage, error) {
-		return c.send(ctx, dest, text, opts.NoUnfurl)
+		return c.send(ctx, dest, text, opts.Unfurl)
 	}
 
 	if ci {
@@ -360,7 +363,7 @@ func workspaceName(workspaceURL string) string {
 // encoded, and lists are sent as rich text so that Slack renders them.
 // The client is obtained anew: credentials may have expired while the
 // human was reviewing.
-func (c *composer) send(ctx context.Context, dest destination, text string, noUnfurl bool) (sentMessage, error) {
+func (c *composer) send(ctx context.Context, dest destination, text string, unfurl bool) (sentMessage, error) {
 	params := map[string]any{
 		"channel": dest.channelID,
 		"text":    slacktext.FormatOutboundText(text),
@@ -371,7 +374,7 @@ func (c *composer) send(ctx context.Context, dest destination, text string, noUn
 	if blocks := slacktext.TextToRichTextBlocks(text); blocks != nil {
 		params["blocks"] = blocks
 	}
-	if noUnfurl {
+	if !unfurl {
 		params["unfurl_links"] = false
 		params["unfurl_media"] = false
 	}

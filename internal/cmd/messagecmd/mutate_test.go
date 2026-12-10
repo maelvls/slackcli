@@ -28,7 +28,7 @@ func TestEditPlainText(t *testing.T) {
 			// array (DeepEqual tells it from a nil one, which would not be
 			// sent): Slack would otherwise keep the old blocks of the
 			// message, which are what it displays.
-			want := map[string]any{"channel": testChannel, "ts": testTS, "text": tt.wantText, "blocks": []any{}}
+			want := map[string]any{"channel": testChannel, "ts": testTS, "text": tt.wantText, "blocks": []any{}, "unfurl_links": false, "unfurl_media": false}
 			if len(calls) != 1 || !reflect.DeepEqual(calls[0].params, want) {
 				t.Errorf("chat.update calls = %v\nwant params %#v", calls, want)
 			}
@@ -116,15 +116,21 @@ func TestEditWithBlocks(t *testing.T) {
 
 	h := newHarness(t)
 	h.mustRun("edit", testURL, "fallback text", "--blocks", path)
-	h.wantCalls(call{"chat.update", map[string]any{"channel": testChannel, "ts": testTS, "text": "fallback text", "blocks": blocks}})
+	h.wantCalls(call{"chat.update", map[string]any{"channel": testChannel, "ts": testTS, "text": "fallback text", "blocks": blocks, "unfurl_links": false, "unfurl_media": false}})
 
 	h.mustRun("edit", testChannel, "fallback text", "--workspace", testWorkspace, "--ts", testTS, "--blocks", path)
-	h.wantCalls(call{"chat.update", map[string]any{"channel": testChannel, "ts": testTS, "text": "fallback text", "blocks": blocks}})
+	h.wantCalls(call{"chat.update", map[string]any{"channel": testChannel, "ts": testTS, "text": "fallback text", "blocks": blocks, "unfurl_links": false, "unfurl_media": false}})
 
 	// Blocks alone, from stdin.
 	h.stdin = `[{"type": "divider"}]`
 	h.mustRun("edit", testURL, "", "--blocks", "-")
-	h.wantCalls(call{"chat.update", map[string]any{"channel": testChannel, "ts": testTS, "text": "", "blocks": []any{map[string]any{"type": "divider"}}}})
+	h.wantCalls(call{"chat.update", map[string]any{"channel": testChannel, "ts": testTS, "text": "", "blocks": []any{map[string]any{"type": "divider"}}, "unfurl_links": false, "unfurl_media": false}})
+}
+
+func TestEditUnfurl(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("edit", testURL, "hello", "--unfurl")
+	h.wantCalls(call{"chat.update", map[string]any{"channel": testChannel, "ts": testTS, "text": "hello", "blocks": []any{}}})
 }
 
 func TestEditValidation(t *testing.T) {

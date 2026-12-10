@@ -36,6 +36,7 @@ channel URL) combined with --ts.`
 
 func (c *command) newEdit() *cobra.Command {
 	var workspace, tsFlag, blocksPath string
+	var unfurl bool
 	cmd := &cobra.Command{
 		Use:   "edit <target> <text> [flags]",
 		Short: "Edit a message",
@@ -72,6 +73,11 @@ Refused in safe mode (--safe-mode or %s=1).`, messageTargetLong, appinfo.EnvName
 				return fmt.Errorf(`<text> is empty: pass the new content of the message (to remove a message, use "%s message delete")`, appinfo.Name)
 			}
 			params := map[string]any{"ts": ts, "text": slacktext.FormatOutboundText(text)}
+			if !unfurl {
+				// As for "send": no previews unless asked. Slack unfurls the
+				// links an edit adds too.
+				params["unfurl_links"], params["unfurl_media"] = false, false
+			}
 			if hasBlocks {
 				blocks, err := loadBlocks(cmd.InOrStdin(), blocksPath)
 				if err != nil {
@@ -107,6 +113,7 @@ Refused in safe mode (--safe-mode or %s=1).`, messageTargetLong, appinfo.EnvName
 	cmdutil.AddTargetWorkspaceFlag(cmd, &workspace)
 	cmd.Flags().StringVar(&tsFlag, "ts", "", cmdutil.MessageTSUsage)
 	cmd.Flags().StringVar(&blocksPath, "blocks", "", blocksUsage)
+	cmd.Flags().BoolVar(&unfurl, "unfurl", false, "Let Slack add link and media previews for the links the edit adds, which are suppressed by default")
 	// <text> may start with "- ".
 	return cmdutil.AllowDashText(cmd)
 }

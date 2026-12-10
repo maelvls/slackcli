@@ -292,7 +292,7 @@ func TestComposeSendsWhatTheHumanSent(t *testing.T) {
 
 	out := h.mustRun("#general", "written by an agent")
 
-	wantParams(t, h.posted(), map[string]any{"channel": "C12345678", "text": "edited by a human"})
+	wantParams(t, h.posted(), map[string]any{"channel": "C12345678", "text": "edited by a human", "unfurl_links": false, "unfurl_media": false})
 	want := map[string]any{
 		"ok": true, "sent": true,
 		"channel_id": "C12345678",
@@ -363,21 +363,21 @@ func TestComposeTargets(t *testing.T) {
 		want map[string]any
 	}{
 		{"channel id", []string{"C12345678", "hi"},
-			map[string]any{"channel": "C12345678", "text": "hi"}},
+			map[string]any{"channel": "C12345678", "text": "hi", "unfurl_links": false, "unfurl_media": false}},
 		{"channel with --thread-ts", []string{"#general", "hi", "--thread-ts", "1770160500.000100"},
-			map[string]any{"channel": "C12345678", "text": "hi", "thread_ts": "1770160500.000100"}},
+			map[string]any{"channel": "C12345678", "text": "hi", "thread_ts": "1770160500.000100", "unfurl_links": false, "unfurl_media": false}},
 		{"message URL replies in its thread", []string{url, "hi"},
-			map[string]any{"channel": "C12345678", "text": "hi", "thread_ts": "1770160500.000100"}},
+			map[string]any{"channel": "C12345678", "text": "hi", "thread_ts": "1770160500.000100", "unfurl_links": false, "unfurl_media": false}},
 		{"--thread-ts may repeat the thread of the URL", []string{url, "hi", "--thread-ts", "1770160500.000100"},
-			map[string]any{"channel": "C12345678", "text": "hi", "thread_ts": "1770160500.000100"}},
+			map[string]any{"channel": "C12345678", "text": "hi", "thread_ts": "1770160500.000100", "unfurl_links": false, "unfurl_media": false}},
 		{"user id is a DM", []string{"U12345678", "hi"},
-			map[string]any{"channel": "D99999999", "text": "hi"}},
+			map[string]any{"channel": "D99999999", "text": "hi", "unfurl_links": false, "unfurl_media": false}},
 		{"--no-unfurl", []string{"#general", "https://example.com", "--no-unfurl"},
 			map[string]any{"channel": "C12345678", "text": "https://example.com", "unfurl_links": false, "unfurl_media": false}},
 		{"--no-unfurl with a URL target", []string{url, "https://example.com", "--no-unfurl"},
 			map[string]any{"channel": "C12345678", "text": "https://example.com", "thread_ts": "1770160500.000100", "unfurl_links": false, "unfurl_media": false}},
 		{"text after --", []string{"#general", "--", "-1 from me"},
-			map[string]any{"channel": "C12345678", "text": "-1 from me"}},
+			map[string]any{"channel": "C12345678", "text": "-1 from me", "unfurl_links": false, "unfurl_media": false}},
 		// A list starts with a dash: it is text, not a flag.
 		{"text starting with a dash", []string{"#general", "-- sent from the CLI", "--no-unfurl"},
 			map[string]any{"channel": "C12345678", "text": "-- sent from the CLI", "unfurl_links": false, "unfurl_media": false}},
@@ -721,9 +721,11 @@ func TestCISkipsTheEditorAndSends(t *testing.T) {
 		args []string
 		want map[string]any
 	}{
-		{"keeps Slack's default previews", []string{"#general", "https://example.com"},
+		{"suppresses previews by default", []string{"#general", "https://example.com"},
+			map[string]any{"channel": "C12345678", "text": "https://example.com", "unfurl_links": false, "unfurl_media": false}},
+		{"--unfurl keeps Slack's previews", []string{"#general", "https://example.com", "--unfurl"},
 			map[string]any{"channel": "C12345678", "text": "https://example.com"}},
-		{"--no-unfurl disables previews", []string{"#general", "https://example.com", "--no-unfurl"},
+		{"--no-unfurl is still accepted", []string{"#general", "https://example.com", "--no-unfurl"},
 			map[string]any{"channel": "C12345678", "text": "https://example.com", "unfurl_links": false, "unfurl_media": false}},
 		{"--no-unfurl for a URL target", []string{url, "https://example.com", "--no-unfurl"},
 			map[string]any{"channel": "C12345678", "text": "https://example.com", "thread_ts": "1770160500.000100", "unfurl_links": false, "unfurl_media": false}},
@@ -816,7 +818,7 @@ func TestSafeModeNeverSendsWithoutAHuman(t *testing.T) {
 func TestComposeExportedEntryPointInCI(t *testing.T) {
 	h := newHarness(t)
 	t.Setenv("CI", "1")
-	out, err := Compose(context.Background(), h.rt, "C12345678", "hello", Options{ThreadTS: "1770160500.000100", NoUnfurl: true})
+	out, err := Compose(context.Background(), h.rt, "C12345678", "hello", Options{ThreadTS: "1770160500.000100"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,7 +857,7 @@ func TestCommandContract(t *testing.T) {
 	}
 	for flag, want := range map[string]string{
 		"thread-ts": "must not contradict",
-		"no-unfurl": "link and media previews",
+		"unfurl":    "link and media previews",
 		"workspace": "Workspace selector",
 	} {
 		f := cmd.Flags().Lookup(flag)
@@ -863,7 +865,7 @@ func TestCommandContract(t *testing.T) {
 			t.Errorf("--%s: %+v, want usage containing %q", flag, f, want)
 		}
 	}
-	if f := cmd.Flags().Lookup("no-unfurl"); f.DefValue != "false" {
-		t.Errorf("--no-unfurl defaults to %s", f.DefValue)
+	if f := cmd.Flags().Lookup("unfurl"); f.DefValue != "false" {
+		t.Errorf("--unfurl defaults to %s", f.DefValue)
 	}
 }

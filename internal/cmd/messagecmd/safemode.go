@@ -64,7 +64,7 @@ func (c *command) redirectSendToCompose(ctx context.Context, targetInput, text s
 	payload, err := c.compose(ctx, c.rt, targetInput, text, composecmd.Options{
 		Workspace: opts.workspace,
 		ThreadTS:  strings.TrimSpace(opts.threadTS),
-		NoUnfurl:  opts.noUnfurl,
+		Unfurl:    opts.unfurl,
 	})
 	if err != nil {
 		return redirectedResult{}, err
