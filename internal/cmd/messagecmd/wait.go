@@ -220,15 +220,15 @@ func watchHistory(ctx context.Context, loc cmdutil.Located, ts string, thread []
 	if !isReply(ts, thread) || strings.HasPrefix(loc.ChannelID, "D") {
 		return true, nil
 	}
-	// Group DMs have G IDs, as do the private channels made before 2021.
-	if !strings.HasPrefix(loc.ChannelID, "G") {
-		return false, nil
-	}
+	// The ID does not tell a group DM from a channel: recent group DMs have
+	// C IDs, as channels do, and old ones G IDs, as do the private channels
+	// made before 2021.
 	ch, err := channels.FetchInfo(ctx, loc.Client, loc.ChannelID)
 	switch {
 	case err == nil:
 		return jsonx.Bool(ch["is_mpim"]), nil
-	case slackapi.IsTransient(err), ctx.Err() != nil:
+	case slackapi.IsTransient(err), slackapi.IsAuthError(err), ctx.Err() != nil:
+		// Retried at the next poll, or after re-importing credentials.
 		return false, err
 	}
 	// Not allowed to look: watch both, as before, rather than miss the

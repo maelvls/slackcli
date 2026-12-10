@@ -230,6 +230,7 @@ func TestWaitOnAThreadReply(t *testing.T) {
 	tests := []struct {
 		name, channel string
 		mpim          bool
+		infoErr       string
 		root          bool
 		args          []string
 		wantHistory   bool
@@ -237,6 +238,8 @@ func TestWaitOnAThreadReply(t *testing.T) {
 		{name: "reply in a channel", channel: "C12345678"},
 		{name: "reply in a private G channel", channel: "G12345678"},
 		{name: "reply in a group DM", channel: "G12345678", mpim: true, wantHistory: true},
+		{name: "reply in a group DM with a C ID", channel: "C12345678", mpim: true, wantHistory: true},
+		{name: "conversation not looked up", channel: "C12345678", infoErr: "missing_scope", wantHistory: true},
 		{name: "reply in a DM", channel: "D12345678", wantHistory: true},
 		{name: "root message in a channel", channel: "C12345678", root: true, wantHistory: true},
 		{name: "--include-channel", channel: "C12345678", args: []string{"--include-channel"}, wantHistory: true},
@@ -245,6 +248,9 @@ func TestWaitOnAThreadReply(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.fixtures["conversations.info"] = func(p map[string]any) (map[string]any, error) {
+				if tt.infoErr != "" {
+					return nil, apiError("conversations.info", tt.infoErr)
+				}
 				return map[string]any{"ok": true, "channel": map[string]any{"id": p["channel"], "is_mpim": tt.mpim}}, nil
 			}
 			h.replies(
