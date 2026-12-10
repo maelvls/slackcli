@@ -61,6 +61,10 @@ One call each. Messages carry `time` (their `ts` as a local date and time) and `
 - A slow or timed-out command: the timeout message on stderr says where the time went (which Slack calls, rate-limit waits, keychain) and what was still running. To see it for any command, run it again with `SLACKCLI_DEBUG=1`: each call and wait is traced on stderr with its duration (`[slackcli +1.2s] api conversations.history: 800ms, HTTP 200`). Do not combine it with `2>&1 | jq`.
 - How often Slack was called, by what: every request (API call attempts, downloads, uploads, `watch` connections) is a JSON line of the audit log (`audit path`; `SLACKCLI_AUDIT_LOG=off` disables it). `audit stats --since 1h` prints totals, `by_method`, `by_source` (program, looking through shells and wrappers, and command), `by_hour`, `peak_minute`, errors and rate limits; `audit tail -n 50` the last lines. Check it before running slackcli in a loop: Slack signs out sessions that call it too often.
 
+## Report slackcli bugs at once
+
+When slackcli misbehaves (a wrong or missing result, a crash, a misleading error, help that disagrees with what the command does, a limitation you had to work around), open a GitHub issue right away, before carrying on with your task: search first (`gh issue list -R maelvls/slackcli --state all --search "<words>"`), then `gh issue create -R maelvls/slackcli --label bug` (`enhancement` for a missing feature). Give the command, what it printed, what you expected, and why you think it happens if you looked. Leave out message contents, names and anything about customers. Your own slips (a mistyped flag, shell quoting) are not slackcli bugs, but help that misled you into them is.
+
 ## Conditional references
 
 - Read [references/targets.md](references/targets.md) only when choosing between a message URL, channel or user target, or when several workspaces are configured.
