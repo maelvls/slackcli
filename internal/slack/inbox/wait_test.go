@@ -22,6 +22,9 @@ func TestWaiterKind(t *testing.T) {
 		}
 		id := params["channel"].(string)
 		lookups[id]++
+		if id == "C0GONE0001" {
+			return map[string]any{"ok": false, "error": "channel_not_found"}, nil
+		}
 		return map[string]any{"ok": true, "channel": infos[id]}, nil
 	})
 	w := &Waiter{f: &fetcher{client: client}, kinds: map[string]string{}, names: map[string]string{}}
@@ -36,6 +39,9 @@ func TestWaiterKind(t *testing.T) {
 		{channel: "G0MPIM0001", want: KindMPIM, wantLookups: 1},
 		{channel: "D0DM000001", want: KindDM},
 		{channel: "C0OTHER001", channelType: "mpim", want: KindMPIM},
+		// Cannot be looked at: taken for a channel, and not asked again.
+		{channel: "C0GONE0001", want: convChannel, wantLookups: 1},
+		{channel: "C0GONE0001", want: convChannel, wantLookups: 1},
 	}
 	for _, tt := range tests {
 		raw := map[string]any{}
@@ -55,5 +61,58 @@ func TestWaiterKind(t *testing.T) {
 	}
 	if w.names["C0CHAN0001"] != "general" {
 		t.Errorf("name of C0CHAN0001 = %q, want general", w.names["C0CHAN0001"])
+	}
+}
+
+// The conversations users.counts lists at the start cost no lookup when
+// they post; a failing users.counts only means more lookups.
+func TestWaiterLoadKinds(t *testing.T) {
+	var info []string
+	countsErr := false
+	client := slackapi.NewFake(func(_ context.Context, method string, params map[string]any) (map[string]any, error) {
+		switch method {
+		case "users.counts":
+			if countsErr {
+				return map[string]any{"ok": false, "error": "not_allowed_token_type"}, nil
+			}
+			return map[string]any{"ok": true,
+				"channels": []any{map[string]any{"id": "C0CHAN0001"}},
+				"groups":   []any{map[string]any{"id": "C0MPIM0001", "is_mpim": true}, map[string]any{"id": "G0PRIV0001"}},
+			}, nil
+		case "conversations.info":
+			id := params["channel"].(string)
+			info = append(info, id)
+			return map[string]any{"ok": true, "channel": map[string]any{"id": id, "is_mpim": id == "C0MPIM0001"}}, nil
+		}
+		t.Fatalf("unexpected call %s", method)
+		return nil, nil
+	})
+
+	newWaiter := func() *Waiter {
+		w := &Waiter{f: &fetcher{client: client}, kinds: map[string]string{}, names: map[string]string{}}
+		if err := w.loadKinds(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	want := map[string]string{"C0CHAN0001": convChannel, "C0MPIM0001": KindMPIM, "G0PRIV0001": convChannel}
+
+	w := newWaiter()
+	for id, kind := range want {
+		if got, err := w.kind(context.Background(), id, map[string]any{}); err != nil || got != kind {
+			t.Errorf("kind(%s) = %q, %v, want %q", id, got, err, kind)
+		}
+	}
+	if len(info) != 0 {
+		t.Errorf("looked up %v, want none", info)
+	}
+
+	countsErr = true
+	w = newWaiter()
+	if got, _ := w.kind(context.Background(), "C0MPIM0001", map[string]any{}); got != KindMPIM {
+		t.Errorf("kind(C0MPIM0001) without users.counts = %q, want %q", got, KindMPIM)
+	}
+	if len(info) != 1 {
+		t.Errorf("looked up %v, want C0MPIM0001 once", info)
 	}
 }

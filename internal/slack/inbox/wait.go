@@ -58,7 +58,36 @@ func NewWaiter(ctx context.Context, client *slackapi.Client, after string, opts 
 		return nil, err
 	}
 	f.after = after
-	return &Waiter{f: f, opts: opts, threads: map[string]bool{}, kinds: map[string]string{}, names: map[string]string{}}, nil
+	w := &Waiter{f: f, opts: opts, threads: map[string]bool{}, kinds: map[string]string{}, names: map[string]string{}}
+	if err := w.loadKinds(ctx); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// loadKinds fills kinds from users.counts, in one call: a C… ID can be a
+// channel or a group DM, and asking conversations.info for each channel
+// as its first message arrives would stall the stream on rate limits in a
+// busy workspace. The conversations it does not list (joined since) are
+// looked up by kind. It is best effort: only an error that must end the
+// command is returned.
+func (w *Waiter) loadKinds(ctx context.Context) error {
+	entries, err := channels.UsersCounts(ctx, w.f.client)
+	if err != nil {
+		if enrich.MustAbort(ctx, err) {
+			return err
+		}
+		return nil
+	}
+	for _, e := range entries {
+		switch e.Kind {
+		case channels.CountsMPIM:
+			w.kinds[e.ID] = KindMPIM
+		case channels.CountsChannel:
+			w.kinds[e.ID] = convChannel
+		}
+	}
+	return nil
 }
 
 // Reconnected forgets which threads the caller was known not to have
@@ -173,9 +202,10 @@ func (w *Waiter) skip(ctx context.Context, err error) error {
 }
 
 // kind returns the kind of conversation of a message event: what the
-// event says, else what its ID says (D… is a DM), else what
-// conversations.info says: a C… ID is a channel or, for the group DMs made
-// since 2021, a group DM.
+// event says, else what its ID says (D… is a DM), else what users.counts
+// said when the Waiter started (loadKinds), else what conversations.info
+// says: a C… ID is a channel or, for the group DMs made since 2021, a
+// group DM.
 func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any) (string, error) {
 	switch jsonx.Str(raw["channel_type"]) {
 	case "im":
@@ -191,10 +221,19 @@ func (w *Waiter) kind(ctx context.Context, channelID string, raw map[string]any)
 	if kind, ok := w.kinds[channelID]; ok {
 		return kind, nil
 	}
-	ch, err := channels.FetchInfo(ctx, w.f.client, channelID)
+	// Not FetchInfo: the member count it asks for is of no use here.
+	resp, err := w.f.client.API(ctx, "conversations.info", map[string]any{"channel": channelID})
 	if err != nil {
-		return "", err
+		if w.skip(ctx, err) == nil {
+			// Cannot be looked at: taken for a channel, and not asked
+			// again for every message. evaluate skips it in turn when it
+			// cannot be read.
+			w.kinds[channelID] = convChannel
+			return convChannel, nil
+		}
+		return "", fmt.Errorf("looking up conversation %s: %w", channelID, err)
 	}
+	ch := jsonx.Map(resp["channel"])
 	kind := convChannel
 	switch {
 	case jsonx.Bool(ch["is_im"]):
