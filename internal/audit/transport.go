@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/maelvls/slackcli/internal/netgate"
 )
 
 // Transport returns a RoundTripper that sends requests with base
@@ -172,6 +174,8 @@ func ErrorClass(ctx context.Context, err error) string {
 		return "cancelled"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
 		return "timeout"
+	case netgate.IsDown(err):
+		return netgate.AuditCode
 	}
 	return "network"
 }

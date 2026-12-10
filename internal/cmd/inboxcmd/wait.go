@@ -314,11 +314,6 @@ func runWait(parent context.Context, rt *clictx.Context, a waitArgs) error {
 		if err != nil {
 			return struct{}{}, err
 		}
-		w, err = inbox.NewWaiter(stream, r.Client, a.cursor, a.opts)
-		if err != nil {
-			return struct{}{}, err
-		}
-		me = w.Me()
 		opts := streamOptions
 		opts.OnConnect = func(gap time.Duration) {
 			connections++
@@ -349,6 +344,17 @@ func runWait(parent context.Context, rt *clictx.Context, a waitArgs) error {
 			lastRetry = err
 			rt.Hintf("%s", rtm.RetryHint(err, wait))
 		}
+		// Started while the network (or the VPN) is down, it waits for it
+		// as the stream does, instead of failing on auth.test.
+		err = rtm.RetrySetup(stream, opts, func() error {
+			var err error
+			w, err = inbox.NewWaiter(stream, r.Client, a.cursor, a.opts)
+			return err
+		})
+		if err != nil {
+			return struct{}{}, err
+		}
+		me = w.Me()
 		err = rtm.Stream(stream, r.Client, opts, func(raw map[string]any) error {
 			item, err := w.Message(ctx, raw)
 			switch {

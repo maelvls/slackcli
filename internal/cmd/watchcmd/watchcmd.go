@@ -140,9 +140,6 @@ and classic tokens, not with the token of a Slack app.`,
 					unnamedUntil: map[string]time.Time{},
 					names:        channels.NewNames(channels.NamesOptions{}),
 				}
-				if err := w.resolveFilter(ctx, only); err != nil {
-					return struct{}{}, err
-				}
 				opts := streamOptions
 				connected := false
 				opts.OnConnect = func(gap time.Duration) {
@@ -161,6 +158,12 @@ and classic tokens, not with the token of a Slack app.`,
 				opts.OnRetry = func(err error, wait time.Duration) {
 					lastRetry = err
 					rt.Hintf("%s", rtm.RetryHint(err, wait))
+				}
+				// Started while the network (or the VPN) is down, it waits
+				// for it as the stream does, instead of failing to resolve
+				// --channel.
+				if err := rtm.RetrySetup(ctx, opts, func() error { return w.resolveFilter(ctx, only) }); err != nil {
+					return struct{}{}, err
 				}
 				err = rtm.Stream(ctx, r.Client, opts, func(raw map[string]any) error { return w.handle(ctx, raw) })
 				if err != nil && connected && downSince.IsZero() {
