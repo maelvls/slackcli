@@ -379,3 +379,21 @@ func TestNewPrinterCursor(t *testing.T) {
 		t.Errorf("after = %s, want now", got.after)
 	}
 }
+
+// The starting cursor is saved before any connection, and a state file
+// that cannot be written is told on stderr, once.
+func TestPrinterSaveAtStartAndFailure(t *testing.T) {
+	var stderr syncBuffer
+	dir := t.TempDir()
+	p := &printer{rt: &clictx.Context{Stdout: io.Discard, Stderr: &stderr}, path: dir + "/state.json", printed: map[string]string{}, after: "1770000001.000000"}
+	p.advance(p.after)
+	if st, err := loadWatchState(p.path); err != nil || st.After != "1770000001.000000" {
+		t.Fatalf("state = %+v, %v", st, err)
+	}
+	p.path = dir + "/state.json/not-a-dir/state.json"
+	p.advance("1770000002.000000")
+	p.advance("1770000003.000000")
+	if n := strings.Count(stderr.String(), "cannot save the state file"); n != 1 {
+		t.Errorf("warned %d times: %q", n, stderr.String())
+	}
+}

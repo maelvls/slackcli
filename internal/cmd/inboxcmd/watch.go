@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -242,6 +243,9 @@ type printer struct {
 	printed map[string]string
 	// after is the cursor saved: everything before it was looked at.
 	after string
+	// saveFailed is whether the last write of the state file failed,
+	// so that a failure is told once, and so is the recovery.
+	saveFailed bool
 }
 
 func itemKey(it inbox.Item) string { return it.ChannelID + ":" + it.ThreadTS }
@@ -306,7 +310,38 @@ func (p *printer) saveLocked() {
 	}
 	unlock := cachefile.Lock(p.path)
 	defer unlock()
-	cachefile.Write(p.path, data)
+	// Not cachefile.Write, which drops errors: a state that cannot be
+	// saved means duplicates or gaps at the next run, to be told.
+	switch err := writeFile(p.path, data); {
+	case err != nil && !p.saveFailed:
+		p.saveFailed = true
+		p.rt.Hintf("Warning: cannot save the state file, a restart will not resume from here: %v", err)
+	case err == nil && p.saveFailed:
+		p.saveFailed = false
+		p.rt.Hintf("The state file is saved again.")
+	}
+}
+
+// writeFile replaces path with data atomically, the directory created
+// 0700 and the file 0600.
+func writeFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op once renamed
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
@@ -426,6 +461,10 @@ func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
 				return struct{}{}, err
 			}
 			cursor = p.after
+			// Saved at once: a run stopped before it could connect
+			// (the VPN down until the Monitor timed out) leaves the
+			// next one this cursor, not a later "now".
+			p.advance(cursor)
 			keepCursor()
 		}
 		// gen ends with this stream, and so do the catch-ups of its
