@@ -727,6 +727,8 @@ func TestCISkipsTheEditorAndSends(t *testing.T) {
 			map[string]any{"channel": "C12345678", "text": "https://example.com"}},
 		{"--no-unfurl is still accepted", []string{"#general", "https://example.com", "--no-unfurl"},
 			map[string]any{"channel": "C12345678", "text": "https://example.com", "unfurl_links": false, "unfurl_media": false}},
+		{"--no-unfurl=false still asks for previews", []string{"#general", "https://example.com", "--no-unfurl=false"},
+			map[string]any{"channel": "C12345678", "text": "https://example.com"}},
 		{"--no-unfurl for a URL target", []string{url, "https://example.com", "--no-unfurl"},
 			map[string]any{"channel": "C12345678", "text": "https://example.com", "thread_ts": "1770160500.000100", "unfurl_links": false, "unfurl_media": false}},
 	} {
@@ -868,4 +870,18 @@ func TestCommandContract(t *testing.T) {
 	if f := cmd.Flags().Lookup("unfurl"); f.DefValue != "false" {
 		t.Errorf("--unfurl defaults to %s", f.DefValue)
 	}
+	// --no-unfurl, the opt-in from before previews were off by default, is
+	// accepted but not advertised.
+	if f := cmd.Flags().Lookup("no-unfurl"); f == nil || !f.Hidden || strings.Contains(cmd.UsageString(), "no-unfurl") {
+		t.Error("--no-unfurl is not a hidden alias")
+	}
+}
+
+func TestUnfurlAndNoUnfurlContradict(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("CI", "1")
+	if _, err := h.run("#general", "https://example.com", "--unfurl", "--no-unfurl"); err == nil || !strings.Contains(err.Error(), "none of the others can be") {
+		t.Errorf("err = %v", err)
+	}
+	h.wantNoSlackCalls()
 }

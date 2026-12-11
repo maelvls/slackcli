@@ -107,6 +107,9 @@ func New(rt *clictx.Context) *cobra.Command {
 
 func newCommand(c *composer) *cobra.Command {
 	var opts Options
+	// noUnfurl is --no-unfurl, the opt-in from before previews were off by
+	// default: only --no-unfurl=false asks for previews, as it did then.
+	var noUnfurl bool
 	cmd := &cobra.Command{
 		Use:   "compose <target> [text]",
 		Short: "Open a rich editor in the browser for a human to review and send a message",
@@ -145,6 +148,8 @@ the command themselves in a graphical session.`,
 			if len(args) > 1 {
 				text = args[1]
 			}
+			opts := opts
+			opts.Unfurl = opts.Unfurl || !noUnfurl
 			out, err := c.compose(cmd.Context(), args[0], text, opts)
 			if err != nil {
 				return err
@@ -156,8 +161,9 @@ the command themselves in a graphical session.`,
 	cmd.Flags().StringVar(&opts.ThreadTS, "thread-ts", "", "Thread root ts to reply to, for channel targets and user-ID targets; redundant with a message URL target, which already says which thread to reply in and which it must not contradict")
 	cmd.Flags().BoolVar(&opts.Unfurl, "unfurl", false, "Let Slack add link and media previews, which are suppressed by default")
 	// --no-unfurl was the opt-in before previews were off by default.
-	cmd.Flags().BoolVar(new(bool), "no-unfurl", false, "Suppress link and media previews (the default)")
+	cmd.Flags().BoolVar(&noUnfurl, "no-unfurl", true, "Suppress link and media previews (the default)")
 	_ = cmd.Flags().MarkHidden("no-unfurl")
+	cmd.MarkFlagsMutuallyExclusive("unfurl", "no-unfurl")
 	// [text] may start with "- ".
 	return clictx.NoTimeout(cmdutil.AllowDashText(cmd))
 }

@@ -31,7 +31,16 @@ type sendOptions struct {
 	schedule       string
 	scheduleIn     string
 	unfurl         bool
+	// noUnfurl is --no-unfurl, the opt-in from before previews were off
+	// by default. It defaults to true: only --no-unfurl=false asks for
+	// previews, as it did then.
+	noUnfurl bool
 }
+
+// previews says whether Slack may add link and media previews: --unfurl,
+// or --no-unfurl=false in a script written before they were off by
+// default.
+func (o sendOptions) previews() bool { return o.unfurl || !o.noUnfurl }
 
 // sendResult is the output of "send": ts and permalink for a posted
 // message, scheduled_message_id and post_at for a scheduled one, files for
@@ -110,8 +119,9 @@ the editor's link is never printed in safe mode.`, appinfo.EnvName("SAFE_MODE"),
 	f.BoolVar(&opts.unfurl, "unfurl", false, "Let Slack add link and media previews, which are suppressed by default. Cannot be combined with --attach")
 	// --no-unfurl was the opt-in before previews were off by default:
 	// still accepted so that existing scripts keep working.
-	f.BoolVar(new(bool), "no-unfurl", false, "Suppress link and media previews (the default)")
+	f.BoolVar(&opts.noUnfurl, "no-unfurl", true, "Suppress link and media previews (the default)")
 	_ = f.MarkHidden("no-unfurl")
+	cmd.MarkFlagsMutuallyExclusive("unfurl", "no-unfurl")
 	// agent-slack had --text, and agents still reach for it: it is taken
 	// for the positional [text], which the help documents alone.
 	f.StringVar(&opts.text, "text", "", "The message text: an alternative to the positional [text]")
@@ -174,6 +184,10 @@ func (c *command) runSend(cmd *cobra.Command, targetInput, text string, opts sen
 		return errors.New("--schedule/--schedule-in cannot be combined with --attach (Slack scheduled messages do not support file uploads)")
 	case opts.unfurl && hasAttach:
 		return errors.New("--unfurl cannot be combined with --attach (Slack file uploads do not accept unfurl parameters)")
+	case changed("no-unfurl") && opts.noUnfurl && hasAttach:
+		// Slack decides on previews for the files' comment: an explicit
+		// request to suppress them cannot be honoured.
+		return errors.New("--no-unfurl cannot be combined with --attach (Slack file uploads do not accept unfurl parameters)")
 	}
 	switch target.Kind {
 	case slackurl.TargetURL:
@@ -194,7 +208,7 @@ func (c *command) runSend(cmd *cobra.Command, targetInput, text string, opts sen
 		threadTS:       threadTS,
 		replyBroadcast: opts.replyBroadcast,
 		attach:         attach,
-		unfurl:         opts.unfurl,
+		unfurl:         opts.previews(),
 	}
 	msg.postAt, _, err = scheduled.ResolvePostAt(opts.schedule, opts.scheduleIn, c.now(), nil)
 	if err != nil {

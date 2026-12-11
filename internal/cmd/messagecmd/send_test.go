@@ -46,6 +46,11 @@ func TestSendUnfurl(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun("send", testChannel, "https://example.com", "--unfurl")
 	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "https://example.com"}})
+
+	// --no-unfurl=false asked for Slack's previews before they were off by
+	// default: it still does.
+	h.mustRun("send", testChannel, "https://example.com", "--no-unfurl=false")
+	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "https://example.com"}})
 }
 
 func TestSendToChannelName(t *testing.T) {
@@ -321,6 +326,8 @@ func TestSendFlagConflicts(t *testing.T) {
 		{"no text", []string{testChannel}, "[text] is required unless --attach or --blocks is given"},
 		{"blank text", []string{testChannel, "  "}, "[text] is required unless --attach or --blocks is given"},
 		{"unfurl with attach", []string{testChannel, "https://example.com", "--attach", "./report.md", "--unfurl"}, "--unfurl cannot be combined with --attach"},
+		{"no-unfurl with attach", []string{testChannel, "https://example.com", "--attach", "./report.md", "--no-unfurl"}, "--no-unfurl cannot be combined with --attach"},
+		{"unfurl with no-unfurl", []string{testChannel, "https://example.com", "--unfurl", "--no-unfurl"}, "none of the others can be"},
 		{"schedule with attach", []string{testChannel, "later with file", "--attach", "./report.md", "--schedule-in", "1h"}, "cannot be combined with --attach"},
 		{"blocks with attach", []string{testChannel, "x", "--attach", "./report.md", "--blocks", blocks}, "--blocks cannot be combined with --attach"},
 		{"broadcast with attach", []string{testChannel, "x", "--attach", "./report.md", "--thread-ts", "1770160000.000001", "--reply-broadcast"}, "--reply-broadcast cannot be combined with --attach"},
