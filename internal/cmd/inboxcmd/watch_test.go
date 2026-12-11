@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/maelvls/slackcli/internal/authextract"
 	"github.com/maelvls/slackcli/internal/clictx"
 	"github.com/maelvls/slackcli/internal/slack/inbox"
 	"github.com/maelvls/slackcli/internal/slack/messages"
@@ -189,6 +192,93 @@ func TestWatchResumesWithoutDuplicates(t *testing.T) {
 	}
 }
 
+// A truncated catch-up does not move the cursor: the next run looks again
+// at what it left out.
+func TestWatchTruncatedCatchUpKeepsCursor(t *testing.T) {
+	dm1, dm2 := tsAgo(time.Hour), tsAgo(50*time.Minute)
+	h := waitHarness(t, nil, func(method string, params map[string]any) map[string]any {
+		switch method {
+		case "search.messages":
+			var matches []any
+			if strings.HasPrefix(params["query"].(string), "to:") {
+				for i, ts := range []string{dm1, dm2} {
+					id := fmt.Sprintf("D00000000%d", i+1)
+					matches = append(matches, map[string]any{
+						"channel": map[string]any{"id": id, "is_im": true, "name": "U000000009"},
+						"user":    "U000000009", "ts": ts,
+						"permalink": "https://acme.slack.com/archives/" + id + "/p" + strings.ReplaceAll(ts, ".", ""),
+					})
+				}
+			}
+			return map[string]any{"messages": map[string]any{"matches": matches, "paging": map[string]any{"pages": 1.0}}}
+		case "conversations.history":
+			ts := dm1
+			if params["channel"] == "D000000002" {
+				ts = dm2
+			}
+			return map[string]any{"messages": []any{map[string]any{"ts": ts, "user": "U000000009", "text": "ping"}}}
+		}
+		return nil
+	})
+	start := tsAgo(2 * time.Hour)
+	if items := h.runWatch(t, 300*time.Millisecond, "--since", start, "--state", "trunc", "--max-conversations", "1"); len(items) != 1 {
+		t.Fatalf("printed %v", items)
+	}
+	st, err := loadWatchState(watchStatePath("trunc", "https://acme.slack.com/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.After != start {
+		t.Errorf("cursor = %s, want it left at %s", st.After, start)
+	}
+}
+
+// Credentials that Slack rejects at the start are refreshed from Slack
+// Desktop, and the watcher carries on from the same cursor.
+func TestWatchRefreshesCredentials(t *testing.T) {
+	dmTS := tsAgo(time.Hour)
+	var mu sync.Mutex
+	var rejected atomic.Bool
+	serve := serveDM(&mu, &dmTS)
+	h := waitHarness(t, nil, func(method string, params map[string]any) map[string]any {
+		if method == "auth.test" && rejected.CompareAndSwap(false, true) {
+			return map[string]any{"ok": false, "error": "invalid_auth"}
+		}
+		return serve(method, params)
+	})
+	h.rt.Desktop = func(context.Context) (*authextract.Extracted, error) {
+		return &authextract.Extracted{
+			CookieD: "xoxd-fresh",
+			Teams:   []authextract.Team{{URL: "https://acme.slack.com/", Token: "xoxc-fresh"}},
+		}, nil
+	}
+	if items := h.runWatch(t, 500*time.Millisecond, "--since", "3h", "--no-state"); len(items) != 1 || items[0]["ts"] != dmTS {
+		t.Fatalf("printed %v", items)
+	}
+}
+
+// A burst of messages that cannot be judged (Slack rate limits the reads)
+// is looked for by one catch-up, not one per message: each costs three
+// searches.
+func TestWatchCoalescesMissedCatchUps(t *testing.T) {
+	var events []string
+	for i := range 6 {
+		events = append(events, event(`"channel":"C000000002","channel_type":"channel","user":"U000000008","text":"<@U000000001> look","ts":"`+tsAgo(-time.Duration(i+1)*time.Second)+`"`))
+	}
+	h := waitHarness(t, events, func(method string, params map[string]any) map[string]any {
+		if method == "conversations.replies" {
+			return map[string]any{"ok": false, "error": "ratelimited"}
+		}
+		return nil
+	})
+	h.runWatch(t, 300*time.Millisecond, "--no-state")
+	// Two catch-ups at the connection, and those for the burst: one, maybe
+	// twice when a message came too late for its first search.
+	if n := h.count("search.messages"); n > 3*4 {
+		t.Errorf("search.messages called %d times for a burst of %d messages: %v", n, len(events), h.methods)
+	}
+}
+
 func TestWatchExcludeChannel(t *testing.T) {
 	dmTS := tsAgo(time.Hour)
 	var mu sync.Mutex
@@ -260,7 +350,8 @@ func TestPrinterSavePrunes(t *testing.T) {
 	}
 }
 
-// A cursor older than maxResume is brought forward; --since overrides it.
+// A cursor older than maxResume is brought forward; a saved cursor wins
+// over --since, so that the same command re-armed does not look back again.
 func TestNewPrinterCursor(t *testing.T) {
 	newHarness(t, serveInbox(tsAgo(time.Hour)))
 	rt := &clictx.Context{Stdout: io.Discard, Stderr: io.Discard}
@@ -277,8 +368,11 @@ func TestNewPrinterCursor(t *testing.T) {
 		t.Errorf("after = %s, want about 3 days ago", got.after)
 	}
 	since := tsAgo(5 * 24 * time.Hour)
-	if got, _ := newPrinter(rt, watchArgs{state: "old", since: since}, ws); got.after != since {
-		t.Errorf("after = %s, want --since %s", got.after, since)
+	if got, _ := newPrinter(rt, watchArgs{state: "old", since: since}, ws); got.after == since {
+		t.Errorf("after = %s: --since won over the saved cursor", got.after)
+	}
+	if got, _ := newPrinter(rt, watchArgs{state: "new", since: since}, ws); got.after != since {
+		t.Errorf("after = %s, want --since %s without a saved cursor", got.after, since)
 	}
 	// No state, no --since: now.
 	if got, _ := newPrinter(rt, watchArgs{}, ws); messages.CompareTS(got.after, tsAgo(time.Minute)) < 0 {

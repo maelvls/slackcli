@@ -22,6 +22,7 @@ import (
 	"github.com/maelvls/slackcli/internal/cmd/cmdutil"
 	"github.com/maelvls/slackcli/internal/output"
 	"github.com/maelvls/slackcli/internal/slack/channels"
+	"github.com/maelvls/slackcli/internal/slack/enrich"
 	"github.com/maelvls/slackcli/internal/slack/inbox"
 	"github.com/maelvls/slackcli/internal/slack/messages"
 	"github.com/maelvls/slackcli/internal/slack/rtm"
@@ -36,10 +37,18 @@ var (
 	// coverMargin is how far behind the clock the saved cursor stays
 	// while the stream is live: a message being judged when the process
 	// is stopped is looked at again by the next run.
-	coverMargin = time.Minute
+	coverMargin = 3 * time.Minute
+	// wakeHold is how long the cursor stays put once the machine woke up:
+	// a connection that died during the sleep is taken for live until the
+	// stream notices, which takes up to its read timeout (75s).
+	wakeHold = 2 * time.Minute
 )
 
 const (
+	// wakeJump is how far the wall clock must have run ahead of the
+	// monotonic one, which stands still while the machine sleeps, for the
+	// machine to be taken to have slept.
+	wakeJump = 10 * time.Second
 	// defaultWatchBodyChars keeps a line short enough for a notification.
 	defaultWatchBodyChars = 200
 	// defaultStateName is the state used without --state.
@@ -101,9 +110,11 @@ nothing it printed already. Agents that watch at the same time must each
 use their own --state name: an item printed for one is not printed for
 another with the same state. A cursor older than 3 days is brought
 forward to 3 days ago. Without a state file (the first run, or
---no-state), it starts at --since, by default now; --since also overrides
-the cursor of the state file (what was printed is still not printed
-again).
+--no-state), it starts at --since, by default now; a state file with a
+cursor wins over --since, so that the same command re-armed does not
+look back again (use --no-state to force --since). While the catch-up
+searches are truncated (more to look at than --max-conversations), the
+cursor does not move, so that the next run looks again.
 
 Transient failures (the network, the VPN, a rate limit, Slack failing)
 are noted on stderr and tried again, with growing pauses; nothing is sent
@@ -141,6 +152,10 @@ token: not the token of a Slack app.`,
 			if noState {
 				stateName = ""
 			}
+			// "D1, D2" is two IDs, not "D1" and " D2".
+			for i, id := range exclude {
+				exclude[i] = strings.TrimSpace(id)
+			}
 			return runWatch(cmd.Context(), rt, watchArgs{
 				workspace: workspace, since: start, state: stateName, exclude: exclude,
 				opts: inbox.Options{
@@ -153,7 +168,7 @@ token: not the token of a Slack app.`,
 	clictx.AddWorkspaceFlag(cmd, &workspace)
 	cmd.Flags().StringVar(&state, "state", defaultStateName, "Name of the state file to resume from and save to; one per agent that watches")
 	cmd.Flags().BoolVar(&noState, "no-state", false, "Neither resume from nor save a state file")
-	cmd.Flags().StringVar(&since, "since", "", "Look from this point on: a Slack ts, a number of days or hours (3d, 12h), or a day (2026-01-31); by default, the cursor of the state file, else now")
+	cmd.Flags().StringVar(&since, "since", "", "Where to start without a saved cursor (first run, --no-state): a Slack ts, a number of days or hours (3d, 12h), or a day (2026-01-31); by default, now")
 	cmd.Flags().IntVar(&maxBodyChars, "max-body-chars", defaultWatchBodyChars, "Max text characters per line (-1 for unlimited)")
 	cmd.Flags().IntVar(&maxConversations, "max-conversations", inbox.DefaultMaxConversations, "Max conversations and threads each catch-up search inspects")
 	cmd.Flags().BoolVar(&noThreads, "no-threads", false, "Leave out the new replies in threads you posted in (kind thread)")
@@ -295,12 +310,15 @@ func (p *printer) saveLocked() {
 }
 
 func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
-	// Read once, here: the goroutines below are not all waited for.
-	clockStep, indexLag, retryDelay, saveEvery, coverMargin := clockStep, indexLag, retryDelay, saveEvery, coverMargin
+	// Read once, here: tests change them between runs.
+	clockStep, indexLag, retryDelay, saveEvery, coverMargin, wakeHold := clockStep, indexLag, retryDelay, saveEvery, coverMargin, wakeHold
 	ws := rt.EffectiveWorkspace(a.workspace)
 
 	var (
 		p *printer
+		// cursor is what every Waiter starts from: the cursor of the run,
+		// kept by the Waiters made for new credentials.
+		cursor string
 		// stopErr is the error, that waiting will not fix, which
 		// ended the stream.
 		stopErr error
@@ -321,82 +339,52 @@ func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
 		mu sync.Mutex
 		// connected is whether the stream is up; lastHello is when it was
 		// last (re)opened, and lastCatchUp when the last catch-up that
-		// succeeded started. missedAt is when the oldest message that
-		// could not be judged, and was not looked for since, came.
-		connected                        bool
+		// succeeded started. missedAt is when the newest message that
+		// could not be judged, and was not looked for since, came, and
+		// missLoop whether a catch-up for it is under way.
+		connected, missLoop              bool
 		lastHello, lastCatchUp, missedAt time.Time
+		// lastWall and lastMono are the clock when coveredUntil last read
+		// it, without and with its monotonic reading; holdUntil is until
+		// when the cursor stays put after the machine slept.
+		lastWall, lastMono, holdUntil time.Time
 	)
 	// coveredUntil returns how far everything was looked at, "" when it
 	// cannot say: the stream is up, the catch-up after its hello ran late
-	// enough for Slack's search index, and no message waits to be
-	// looked for again.
+	// enough for Slack's search index, no message waits to be looked for
+	// again, and the machine did not just wake up.
 	coveredUntil := func() string {
 		mu.Lock()
 		defer mu.Unlock()
-		if !connected || lastCatchUp.Before(lastHello.Add(indexLag)) || !missedAt.IsZero() {
+		t := now()
+		if !lastMono.IsZero() && t.Round(0).Sub(lastWall)-t.Sub(lastMono) > wakeJump {
+			// The machine slept: the connection may have died meanwhile
+			// without the stream knowing yet.
+			holdUntil = t.Add(wakeHold)
+		}
+		lastWall, lastMono = t.Round(0), t
+		if !connected || lastCatchUp.Before(lastHello.Add(indexLag)) || !missedAt.IsZero() || t.Before(holdUntil) {
 			return ""
 		}
-		return tsOf(now().Add(-coverMargin))
+		return tsOf(t.Add(-coverMargin))
+	}
+	// collect gives a call its own collector for the lookups it could not
+	// do (users left unnamed by a rate limit), and returns the function
+	// that writes them on stderr: a command that never ends cannot leave
+	// them for its result.
+	collect := func(parent context.Context) (context.Context, func()) {
+		c, warnings := enrich.Collect(parent)
+		return c, func() {
+			for _, msg := range warnings.List() {
+				rt.Hintf("Warning: %s", msg)
+			}
+		}
 	}
 
 	// catchUps holds every goroutine that may print or save the state:
 	// all of them end before the command does.
 	var catchUps sync.WaitGroup
 	defer catchUps.Wait()
-	// catchUp looks for what the stream may have missed, after delay; a
-	// transient failure is tried again later.
-	catchUp := func(w *inbox.Waiter, delay time.Duration) {
-		catchUps.Go(func() {
-			for {
-				if delay > 0 {
-					t := time.NewTimer(delay)
-					select {
-					case <-stream.Done():
-						t.Stop()
-						return
-					case <-t.C:
-					}
-				}
-				start := now()
-				res, err := w.CatchUp(stream)
-				switch {
-				case err == nil:
-					if err := p.emit(res.Items); err != nil {
-						fail(err)
-						return
-					}
-					mu.Lock()
-					if start.After(lastCatchUp) {
-						lastCatchUp = start
-					}
-					if !missedAt.IsZero() && !start.Before(missedAt.Add(indexLag)) {
-						missedAt = time.Time{}
-					}
-					mu.Unlock()
-					if res.Truncated {
-						rt.Hintf("Warning: the catch-up search found more than it could look at: some items may be missing (raise --max-conversations).")
-					}
-					if c := coveredUntil(); c != "" {
-						p.advance(c)
-					}
-					return
-				case stream.Err() != nil:
-					return
-				case slackapi.IsTransient(err):
-					delay = min(max(2*delay, retryDelay), maxRetryDelay)
-					rt.Hintf("Cannot look for what came meanwhile (%v): trying again in %s.", err, delay)
-				default:
-					fail(err)
-					return
-				}
-			}
-		})
-	}
-
-	var (
-		w           *inbox.Waiter
-		connections int
-	)
 	// keepCursor moves the cursor along while the stream is live, from
 	// the time p is set.
 	keepCursor := func() {
@@ -409,25 +397,131 @@ func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
 				case <-stream.Done():
 					return
 				case <-t.C:
-					if now().Sub(last) < saveEvery {
+					// At every tick, for coveredUntil to see a sleep of
+					// the machine before the cursor moves.
+					c := coveredUntil()
+					if c == "" || now().Sub(last) < saveEvery {
 						continue
 					}
 					last = now()
-					if c := coveredUntil(); c != "" {
-						p.advance(c)
-					}
+					p.advance(c)
 				}
 			}
 		})
 	}
-	_, err := clictx.WithAutoRefresh(stream, rt, func() (struct{}, error) {
+
+	// connectedNow is whether the last stream opened: credentials that
+	// Slack rejects after they worked are worth refreshing once more.
+	var connectedNow bool
+	work := func() (struct{}, error) {
+		connectedNow = false
 		r, err := rt.Client(stream, ws)
 		if err != nil {
 			return struct{}{}, err
 		}
+		if p == nil {
+			// Once, before any wait for the network: without a state
+			// file, the cursor is when the command started.
+			if p, err = newPrinter(rt, a, r.WorkspaceURL); err != nil {
+				return struct{}{}, err
+			}
+			cursor = p.after
+			keepCursor()
+		}
+		// gen ends with this stream, and so do the catch-ups of its
+		// Waiter: once Slack rejected its credentials, they must not end
+		// the command while new ones are tried. A catch-up that meets
+		// rejected credentials ends gen with them, for them to be
+		// refreshed like those the stream meets.
+		gen, stopGen := context.WithCancelCause(stream)
+		defer stopGen(nil)
+		var w *inbox.Waiter
+		// catchUp looks for what the stream may have missed, after
+		// delay; a transient failure is tried again later. missed is for
+		// the messages that could not be judged: one such catch-up runs
+		// at a time, until it covers the newest of them.
+		catchUp := func(delay time.Duration, missed bool) {
+			catchUps.Go(func() {
+				endMiss := func() {
+					if missed {
+						mu.Lock()
+						missLoop = false
+						mu.Unlock()
+					}
+				}
+				for {
+					if delay > 0 {
+						t := time.NewTimer(delay)
+						select {
+						case <-gen.Done():
+							t.Stop()
+							endMiss()
+							return
+						case <-t.C:
+						}
+					}
+					start := now()
+					c, flush := collect(gen)
+					res, err := w.CatchUp(c)
+					flush()
+					switch {
+					case err == nil:
+						if err := p.emit(res.Items); err != nil {
+							endMiss()
+							fail(err)
+							return
+						}
+						mu.Lock()
+						// A truncated search did not look at everything:
+						// it covers nothing, so that the cursor stays and
+						// the next run looks again.
+						if !res.Truncated && start.After(lastCatchUp) {
+							lastCatchUp = start
+						}
+						if !res.Truncated && !missedAt.IsZero() && !start.Before(missedAt.Add(indexLag)) {
+							missedAt = time.Time{}
+						}
+						// A message that could not be judged too late for
+						// this search is looked for again.
+						again := missed && !missedAt.IsZero()
+						if missed && !again {
+							missLoop = false
+						}
+						mu.Unlock()
+						if res.Truncated {
+							rt.Hintf("Warning: the catch-up search found more than it could look at: some items may be missing (raise --max-conversations).")
+						}
+						if c := coveredUntil(); c != "" {
+							p.advance(c)
+						}
+						if !again {
+							return
+						}
+						delay = retryDelay
+					case gen.Err() != nil:
+						endMiss()
+						return
+					case slackapi.IsTransient(err):
+						delay = min(max(2*delay, retryDelay), maxRetryDelay)
+						rt.Hintf("Cannot look for what came meanwhile (%v): trying again in %s.", err, delay)
+					case slackapi.IsAuthError(err):
+						endMiss()
+						stopGen(err)
+						return
+					default:
+						endMiss()
+						fail(err)
+						return
+					}
+				}
+			})
+		}
+
+		connections := 0
 		opts := streamOptions
 		opts.OnConnect = func(gap time.Duration) {
 			connections++
+			connectedNow = true
 			mu.Lock()
 			connected, lastHello = true, now()
 			mu.Unlock()
@@ -435,18 +529,19 @@ func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
 			case gap > 0:
 				rt.Hintf("Reconnected after %s: looking for what came meanwhile.", gap.Round(time.Second))
 			case connections == 1:
-				rt.Hintf("Connected to %s: watching the inbox since %s.", cmp.Or(r.WorkspaceURL, "Slack"), messages.FormatTime(p.after, nil))
+				rt.Hintf("Connected to %s: watching the inbox since %s.", cmp.Or(r.WorkspaceURL, "Slack"), messages.FormatTime(cursor, nil))
 			}
 			if connections > 1 {
 				w.Reconnected()
 			}
 			if connections == 1 {
-				// What came while no watcher ran, at once.
-				catchUp(w, 0)
+				// What came while no watcher ran (or, with new
+				// credentials, since the cursor), at once.
+				catchUp(0, false)
 			}
 			// What came just before the connection opened, once
 			// Slack's search has indexed it.
-			catchUp(w, indexLag)
+			catchUp(indexLag, false)
 		}
 		opts.OnDisconnect = func(err error) {
 			mu.Lock()
@@ -455,46 +550,34 @@ func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
 			rt.Hintf("Connection lost (%v): reconnecting.", err)
 		}
 		opts.OnRetry = func(err error, wait time.Duration) { rt.Hintf("%s", rtm.RetryHint(err, wait)) }
-		if p == nil {
-			// Started while the network (or the VPN) is down, it waits
-			// for it as the stream does.
-			err = rtm.RetrySetup(stream, opts, func() error {
-				var err error
-				p, err = newPrinter(rt, a, r.WorkspaceURL)
-				if err != nil {
-					return err
-				}
-				w, err = inbox.NewWaiter(stream, r.Client, p.after, a.opts)
-				return err
-			})
-			if err == nil {
-				keepCursor()
-			}
-		} else {
-			// New credentials: a new Waiter, from the same cursor, and
-			// what came since the old stream ended is looked for.
-			connections = 0
-			err = rtm.RetrySetup(stream, opts, func() error {
-				var err error
-				w, err = inbox.NewWaiter(stream, r.Client, w.Cursor(), a.opts)
-				return err
-			})
-		}
+		// Started while the network (or the VPN) is down, it waits for it
+		// as the stream does.
+		err = rtm.RetrySetup(gen, opts, func() error {
+			var err error
+			w, err = inbox.NewWaiter(gen, r.Client, cursor, a.opts)
+			return err
+		})
 		if err != nil {
 			return struct{}{}, err
 		}
-		err = rtm.Stream(stream, r.Client, opts, func(raw map[string]any) error {
-			item, err := w.Message(stream, raw)
+		err = rtm.Stream(gen, r.Client, opts, func(raw map[string]any) error {
+			c, flush := collect(gen)
+			item, err := w.Message(c, raw)
+			flush()
 			switch {
 			case err == nil:
-			case stream.Err() == nil && slackapi.IsTransient(err):
+			case gen.Err() != nil:
+				return nil
+			case slackapi.IsTransient(err):
 				rt.Hintf("Cannot judge a message (%v): looking for it again in %s.", err, retryDelay)
 				mu.Lock()
-				if missedAt.IsZero() {
-					missedAt = now()
-				}
+				missedAt = now()
+				schedule := !missLoop
+				missLoop = true
 				mu.Unlock()
-				catchUp(w, retryDelay)
+				if schedule {
+					catchUp(retryDelay, true)
+				}
 				return nil
 			default:
 				return err
@@ -507,8 +590,23 @@ func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
 		mu.Lock()
 		connected = false
 		mu.Unlock()
+		if err == nil && stream.Err() == nil {
+			// A catch-up met credentials that Slack rejects.
+			err = context.Cause(gen)
+		}
 		return struct{}{}, err
-	})
+	}
+	var err error
+	for {
+		_, err = clictx.WithAutoRefresh(stream, rt, work)
+		// WithAutoRefresh refreshes once: credentials that worked, then
+		// were rejected again (a session signed out after hours of
+		// watching), are worth another try.
+		if !connectedNow || stream.Err() != nil || !slackapi.IsAuthError(err) {
+			break
+		}
+		rt.Hintf("Slack rejected the credentials (%v): looking for new ones.", err)
+	}
 	stopStream()
 	catchUps.Wait()
 	stopMu.Lock()
@@ -544,11 +642,11 @@ func newPrinter(rt *clictx.Context, a watchArgs, workspaceURL string) (*printer,
 		}
 	}
 	maps.Copy(p.printed, st.Printed)
-	p.after = cmp.Or(a.since, st.After)
+	p.after = cmp.Or(st.After, a.since)
 	if p.after == "" {
 		p.after = tsOf(now())
 	}
-	if oldest := tsOf(now().Add(-maxResume)); a.since == "" && messages.CompareTS(p.after, oldest) < 0 {
+	if oldest := tsOf(now().Add(-maxResume)); st.After != "" && messages.CompareTS(p.after, oldest) < 0 {
 		rt.Hintf("The state file was last saved before %s: resuming from then.", messages.FormatTime(oldest, nil))
 		p.after = oldest
 	}
