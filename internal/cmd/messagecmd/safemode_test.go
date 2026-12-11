@@ -146,11 +146,11 @@ func TestSafeModeSendOpensComposeEditor(t *testing.T) {
 	watchdogStopped := false
 	h.rt.SetWatchdogCanceller(func() { watchdogStopped = true })
 
-	got := h.mustRun("send", "#general", "here's the report", "--workspace", "myteam", "--thread-ts", "1770165109.628379", "--no-unfurl")
+	got := h.mustRun("send", "#general", "here's the report", "--workspace", "myteam", "--thread-ts", "1770165109.628379", "--unfurl")
 	want := []composeCall{{
 		target: "#general",
 		text:   "here's the report",
-		opts:   composecmd.Options{Workspace: "myteam", ThreadTS: "1770165109.628379", NoUnfurl: true},
+		opts:   composecmd.Options{Workspace: "myteam", ThreadTS: "1770165109.628379", Unfurl: true},
 	}}
 	if !reflect.DeepEqual(h.composed, want) {
 		t.Errorf("compose calls = %+v\nwant %+v", h.composed, want)

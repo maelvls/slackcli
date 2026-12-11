@@ -48,7 +48,7 @@ func TestHelpContracts(t *testing.T) {
 		"schedule-in":     "local timezone",
 		"thread-ts":       "channel targets",
 		"reply-broadcast": "DM targets",
-		"no-unfurl":       "link and media previews",
+		"unfurl":          "link and media previews",
 		"blocks":          "stdin",
 	} {
 		wantContains(t, "send --"+flag, flagUsage(t, send, flag), want)
@@ -103,12 +103,12 @@ func TestCommandSurface(t *testing.T) {
 	allFlags := []string{
 		"workspace", "ts", "thread-ts", "max-body-chars", "max-content-chars", "no-download", "include-reactions", "resolve-users", "refresh-users",
 		"limit", "oldest", "latest", "with-reaction", "without-reaction", "reply-broadcast", "attach", "blocks",
-		"schedule", "schedule-in", "no-unfurl", "channel", "cursor",
+		"schedule", "schedule-in", "unfurl", "no-unfurl", "channel", "cursor",
 	}
 	for path, flags := range map[string][]string{
 		"get":              {"workspace", "ts", "thread-ts", "max-body-chars", "max-content-chars", "no-download", "include-reactions", "refresh-users"},
 		"list":             {"workspace", "thread-ts", "ts", "limit", "oldest", "latest", "with-reaction", "without-reaction", "max-body-chars", "max-content-chars", "no-download", "include-reactions", "refresh-users"},
-		"send":             {"workspace", "thread-ts", "reply-broadcast", "attach", "blocks", "schedule", "schedule-in", "no-unfurl"},
+		"send":             {"workspace", "thread-ts", "reply-broadcast", "attach", "blocks", "schedule", "schedule-in", "unfurl", "no-unfurl"},
 		"edit":             {"workspace", "ts", "blocks"},
 		"delete":           {"workspace", "ts"},
 		"react add":        {"workspace", "ts"},
@@ -129,6 +129,11 @@ func TestCommandSurface(t *testing.T) {
 		if root.Flags().Lookup(name) == nil {
 			t.Errorf("message: missing flag --%s", name)
 		}
+	}
+	// --no-unfurl, the opt-in from before previews were off by default, is
+	// accepted but not advertised.
+	if send := findCommand(t, root, "send"); !send.Flags().Lookup("no-unfurl").Hidden || strings.Contains(send.UsageString(), "no-unfurl") {
+		t.Error("send: --no-unfurl is not a hidden alias")
 	}
 	// --max-content-chars, the name of the flag on "search" until it was
 	// made the same everywhere, is accepted but not advertised.

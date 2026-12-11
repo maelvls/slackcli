@@ -30,8 +30,17 @@ type sendOptions struct {
 	blocks         string
 	schedule       string
 	scheduleIn     string
-	noUnfurl       bool
+	unfurl         bool
+	// noUnfurl is --no-unfurl, the opt-in from before previews were off
+	// by default. It defaults to true: only --no-unfurl=false asks for
+	// previews, as it did then.
+	noUnfurl bool
 }
+
+// previews says whether Slack may add link and media previews: --unfurl,
+// or --no-unfurl=false in a script written before they were off by
+// default.
+func (o sendOptions) previews() bool { return o.unfurl || !o.noUnfurl }
 
 // sendResult is the output of "send": ts and permalink for a posted
 // message, scheduled_message_id and post_at for a scheduled one, files for
@@ -103,11 +112,16 @@ the editor's link is never printed in safe mode.`, appinfo.EnvName("SAFE_MODE"),
 	f := cmd.Flags()
 	f.StringVar(&opts.threadTS, "thread-ts", "", "Thread root ts to reply to, for channel targets and user-ID targets; redundant with a message URL target, which already says which thread to reply in and which it must not contradict")
 	f.BoolVar(&opts.replyBroadcast, "reply-broadcast", false, "Also show this thread reply in the channel (requires --thread-ts for channel targets; a message URL target supplies the thread; not supported for user-ID/DM targets; cannot be combined with --attach)")
-	f.StringArrayVar(&opts.attach, "attach", nil, "Attach a local file (repeatable; all files go in one message); [text] becomes the files' comment, sent as plain mrkdwn without automatic list conversion. Cannot be combined with --blocks, --schedule, --schedule-in, --reply-broadcast or --no-unfurl")
+	f.StringArrayVar(&opts.attach, "attach", nil, "Attach a local file (repeatable; all files go in one message); [text] becomes the files' comment, sent as plain mrkdwn without automatic list conversion. Cannot be combined with --blocks, --schedule, --schedule-in, --reply-broadcast or --unfurl; Slack decides on previews for the comment")
 	f.StringVar(&opts.blocks, "blocks", "", blocksUsage+". Cannot be combined with --attach")
 	f.StringVar(&opts.schedule, "schedule", "", "Send later, at "+scheduled.AtHelp+"; within 120 days. Cannot be combined with --schedule-in or --attach")
 	f.StringVar(&opts.scheduleIn, "schedule-in", "", "Send later, after "+scheduled.InHelp+" of this process; within 120 days. Cannot be combined with --schedule or --attach")
-	f.BoolVar(&opts.noUnfurl, "no-unfurl", false, "Suppress link and media previews. Cannot be combined with --attach")
+	f.BoolVar(&opts.unfurl, "unfurl", false, "Let Slack add link and media previews, which are suppressed by default. Cannot be combined with --attach")
+	// --no-unfurl was the opt-in before previews were off by default:
+	// still accepted so that existing scripts keep working.
+	f.BoolVar(&opts.noUnfurl, "no-unfurl", true, "Suppress link and media previews (the default)")
+	_ = f.MarkHidden("no-unfurl")
+	cmd.MarkFlagsMutuallyExclusive("unfurl", "no-unfurl")
 	// agent-slack had --text, and agents still reach for it: it is taken
 	// for the positional [text], which the help documents alone.
 	f.StringVar(&opts.text, "text", "", "The message text: an alternative to the positional [text]")
@@ -168,7 +182,11 @@ func (c *command) runSend(cmd *cobra.Command, targetInput, text string, opts sen
 		return errors.New("--schedule and --schedule-in are mutually exclusive")
 	case (hasSchedule || hasScheduleIn) && hasAttach:
 		return errors.New("--schedule/--schedule-in cannot be combined with --attach (Slack scheduled messages do not support file uploads)")
-	case opts.noUnfurl && hasAttach:
+	case opts.unfurl && hasAttach:
+		return errors.New("--unfurl cannot be combined with --attach (Slack file uploads do not accept unfurl parameters)")
+	case changed("no-unfurl") && opts.noUnfurl && hasAttach:
+		// Slack decides on previews for the files' comment: an explicit
+		// request to suppress them cannot be honoured.
 		return errors.New("--no-unfurl cannot be combined with --attach (Slack file uploads do not accept unfurl parameters)")
 	}
 	switch target.Kind {
@@ -190,7 +208,7 @@ func (c *command) runSend(cmd *cobra.Command, targetInput, text string, opts sen
 		threadTS:       threadTS,
 		replyBroadcast: opts.replyBroadcast,
 		attach:         attach,
-		noUnfurl:       opts.noUnfurl,
+		unfurl:         opts.previews(),
 	}
 	msg.postAt, _, err = scheduled.ResolvePostAt(opts.schedule, opts.scheduleIn, c.now(), nil)
 	if err != nil {
@@ -253,8 +271,10 @@ type outgoing struct {
 	replyBroadcast bool
 	attach         []string
 	// postAt, when non-zero, schedules the message (Unix seconds).
-	postAt   int64
-	noUnfurl bool
+	postAt int64
+	// unfurl lets Slack add link and media previews, which are off by
+	// default: they clutter messages and the sender rarely notices them.
+	unfurl bool
 }
 
 // chatParams are the parameters chat.postMessage and chat.scheduleMessage
@@ -270,7 +290,7 @@ func (m outgoing) chatParams(channelID string) map[string]any {
 	if m.blocks != nil {
 		params["blocks"] = m.blocks
 	}
-	if m.noUnfurl {
+	if !m.unfurl {
 		params["unfurl_links"], params["unfurl_media"] = false, false
 	}
 	return params

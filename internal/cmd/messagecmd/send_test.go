@@ -11,7 +11,7 @@ import (
 func TestSendPostsMessage(t *testing.T) {
 	h := newHarness(t)
 	got := h.mustRun("send", testChannel, "hello", "--workspace", testWorkspace)
-	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "hello"}})
+	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "hello", "unfurl_links": false, "unfurl_media": false}})
 	wantJSON(t, got, `{
 		"ok": true,
 		"channel_id": "C12345678",
@@ -23,12 +23,14 @@ func TestSendPostsMessage(t *testing.T) {
 func TestSendPermalinkWithImplicitWorkspace(t *testing.T) {
 	h := newHarness(t)
 	got := h.mustRun("send", testChannel, "hello")
-	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "hello"}})
+	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "hello", "unfurl_links": false, "unfurl_media": false}})
 	if got["permalink"] != testURL {
 		t.Errorf("permalink = %v, want %s", got["permalink"], testURL)
 	}
 }
 
+// Previews are off by default; --no-unfurl, the opt-in from before, is
+// still accepted and changes nothing.
 func TestSendNoUnfurl(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun("send", testChannel, "https://example.com", "--no-unfurl")
@@ -38,6 +40,17 @@ func TestSendNoUnfurl(t *testing.T) {
 		"unfurl_links": false,
 		"unfurl_media": false,
 	}})
+}
+
+func TestSendUnfurl(t *testing.T) {
+	h := newHarness(t)
+	h.mustRun("send", testChannel, "https://example.com", "--unfurl")
+	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "https://example.com"}})
+
+	// --no-unfurl=false asked for Slack's previews before they were off by
+	// default: it still does.
+	h.mustRun("send", testChannel, "https://example.com", "--no-unfurl=false")
+	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "https://example.com"}})
 }
 
 func TestSendToChannelName(t *testing.T) {
@@ -57,7 +70,7 @@ func TestSendToUserOpensDM(t *testing.T) {
 		got := h.mustRun("send", user, "hello")
 		h.wantCalls(
 			call{"conversations.open", map[string]any{"users": user}},
-			call{"chat.postMessage", map[string]any{"channel": "D12345678", "text": "hello"}},
+			call{"chat.postMessage", map[string]any{"channel": "D12345678", "text": "hello", "unfurl_links": false, "unfurl_media": false}},
 		)
 		if got["channel_id"] != "D12345678" {
 			t.Errorf("channel_id = %v", got["channel_id"])
@@ -80,6 +93,7 @@ func TestSendThreadedReply(t *testing.T) {
 	h := newHarness(t)
 	got := h.mustRun("send", testChannel, "reply", "--thread-ts", "1770160000.000001")
 	h.wantCalls(call{"chat.postMessage", map[string]any{
+		"unfurl_links": false, "unfurl_media": false,
 		"channel": testChannel, "text": "reply", "thread_ts": "1770160000.000001",
 	}})
 	wantJSON(t, got, `{
@@ -95,6 +109,7 @@ func TestSendReplyBroadcast(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun("send", testChannel, "shipping today", "--thread-ts", "1770160000.000001", "--reply-broadcast")
 	h.wantCalls(call{"chat.postMessage", map[string]any{
+		"unfurl_links": false, "unfurl_media": false,
 		"channel": testChannel, "text": "shipping today", "thread_ts": "1770160000.000001", "reply_broadcast": true,
 	}})
 }
@@ -117,7 +132,7 @@ func TestSendReplyBroadcastOnURLTargetUsesDerivedThread(t *testing.T) {
 	if len(post) != 1 {
 		t.Fatalf("calls = %v", h.methods())
 	}
-	want := map[string]any{"channel": testChannel, "text": "broadcast", "thread_ts": "1770160000.000001", "reply_broadcast": true}
+	want := map[string]any{"channel": testChannel, "text": "broadcast", "thread_ts": "1770160000.000001", "reply_broadcast": true, "unfurl_links": false, "unfurl_media": false}
 	if !reflect.DeepEqual(post[0].params, want) {
 		t.Errorf("chat.postMessage params = %#v", post[0].params)
 	}
@@ -205,6 +220,7 @@ func TestSendReplyBroadcastWithBlocks(t *testing.T) {
 	path, blocks := writeBlocks(t, []any{map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": "summary"}}})
 	h.mustRun("send", testChannel, "fallback", "--thread-ts", "1770160000.000001", "--reply-broadcast", "--blocks", path)
 	h.wantCalls(call{"chat.postMessage", map[string]any{
+		"unfurl_links": false, "unfurl_media": false,
 		"channel":         testChannel,
 		"text":            "fallback",
 		"thread_ts":       "1770160000.000001",
@@ -309,7 +325,9 @@ func TestSendFlagConflicts(t *testing.T) {
 	}{
 		{"no text", []string{testChannel}, "[text] is required unless --attach or --blocks is given"},
 		{"blank text", []string{testChannel, "  "}, "[text] is required unless --attach or --blocks is given"},
+		{"unfurl with attach", []string{testChannel, "https://example.com", "--attach", "./report.md", "--unfurl"}, "--unfurl cannot be combined with --attach"},
 		{"no-unfurl with attach", []string{testChannel, "https://example.com", "--attach", "./report.md", "--no-unfurl"}, "--no-unfurl cannot be combined with --attach"},
+		{"unfurl with no-unfurl", []string{testChannel, "https://example.com", "--unfurl", "--no-unfurl"}, "none of the others can be"},
 		{"schedule with attach", []string{testChannel, "later with file", "--attach", "./report.md", "--schedule-in", "1h"}, "cannot be combined with --attach"},
 		{"blocks with attach", []string{testChannel, "x", "--attach", "./report.md", "--blocks", blocks}, "--blocks cannot be combined with --attach"},
 		{"broadcast with attach", []string{testChannel, "x", "--attach", "./report.md", "--thread-ts", "1770160000.000001", "--reply-broadcast"}, "--reply-broadcast cannot be combined with --attach"},
@@ -346,14 +364,14 @@ func TestSendBlocksFromFile(t *testing.T) {
 		}},
 	})
 	h.mustRun("send", testChannel, "fallback text", "--blocks", path)
-	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "fallback text", "blocks": blocks}})
+	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "fallback text", "blocks": blocks, "unfurl_links": false, "unfurl_media": false}})
 }
 
 func TestSendBlocksWithoutText(t *testing.T) {
 	h := newHarness(t)
 	path, blocks := writeBlocks(t, []any{map[string]any{"type": "divider"}})
 	h.mustRun("send", testChannel, "--blocks", path)
-	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "", "blocks": blocks}})
+	h.wantCalls(call{"chat.postMessage", map[string]any{"channel": testChannel, "text": "", "blocks": blocks, "unfurl_links": false, "unfurl_media": false}})
 }
 
 func TestSendBlocksFromStdin(t *testing.T) {
@@ -442,7 +460,7 @@ func TestSendSchedule(t *testing.T) {
 	now := time.Date(2029, 12, 31, 23, 0, 0, 0, time.UTC)
 	h.c.now = func() time.Time { return now }
 	got := h.mustRun("send", testChannel, "later", "--schedule", "2030-01-01T00:00:00Z")
-	h.wantCalls(call{"chat.scheduleMessage", map[string]any{"channel": testChannel, "text": "later", "post_at": int64(1893456000)}})
+	h.wantCalls(call{"chat.scheduleMessage", map[string]any{"channel": testChannel, "text": "later", "post_at": int64(1893456000), "unfurl_links": false, "unfurl_media": false}})
 	wantJSON(t, got, `{
 		"ok": true,
 		"channel_id": "C12345678",
@@ -492,7 +510,7 @@ func TestSendScheduleWithBlocksThreadAndBroadcast(t *testing.T) {
 	}
 	p := h.calls[0].params
 	delete(p, "post_at")
-	want := map[string]any{"channel": testChannel, "text": "fallback", "thread_ts": "1770160000.000001", "blocks": blocks, "reply_broadcast": true}
+	want := map[string]any{"channel": testChannel, "text": "fallback", "thread_ts": "1770160000.000001", "blocks": blocks, "reply_broadcast": true, "unfurl_links": false, "unfurl_media": false}
 	if h.calls[0].method != "chat.scheduleMessage" || !reflect.DeepEqual(p, want) {
 		t.Errorf("call = %s %#v", h.calls[0].method, p)
 	}
