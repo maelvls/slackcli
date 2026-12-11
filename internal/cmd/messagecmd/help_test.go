@@ -109,7 +109,7 @@ func TestCommandSurface(t *testing.T) {
 		"get":              {"workspace", "ts", "thread-ts", "max-body-chars", "max-content-chars", "no-download", "include-reactions", "refresh-users"},
 		"list":             {"workspace", "thread-ts", "ts", "limit", "oldest", "latest", "with-reaction", "without-reaction", "max-body-chars", "max-content-chars", "no-download", "include-reactions", "refresh-users"},
 		"send":             {"workspace", "thread-ts", "reply-broadcast", "attach", "blocks", "schedule", "schedule-in", "unfurl", "no-unfurl"},
-		"edit":             {"workspace", "ts", "blocks", "unfurl"},
+		"edit":             {"workspace", "ts", "blocks"},
 		"delete":           {"workspace", "ts"},
 		"react add":        {"workspace", "ts"},
 		"react remove":     {"workspace", "ts"},
