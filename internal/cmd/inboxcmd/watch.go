@@ -454,6 +454,12 @@ func runWatch(ctx context.Context, rt *clictx.Context, a watchArgs) error {
 		if err != nil {
 			return struct{}{}, err
 		}
+		if _, fromEnv, _ := clictx.EnvAuth(); ws == "" && r.WorkspaceURL != "" && !fromEnv {
+			// Pinned: the printer and its state file belong to this
+			// workspace, whatever the default becomes during the run (a
+			// refresh reloads the store).
+			ws = r.WorkspaceURL
+		}
 		if p == nil {
 			// Once, before any wait for the network: without a state
 			// file, the cursor is when the command started.
