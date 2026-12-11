@@ -157,6 +157,9 @@ func (w *Waiter) Reconnected() {
 // Me is the caller's user ID.
 func (w *Waiter) Me() string { return w.f.me }
 
+// Cursor is the Slack timestamp after which messages count.
+func (w *Waiter) Cursor() string { return w.f.after }
+
 // CatchUp is Fetch for the messages after the timestamp of the Waiter:
 // what arrived while nothing was listening. It goes through Slack's
 // search, whose index can lag a few seconds behind.
