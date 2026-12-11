@@ -56,7 +56,7 @@ slackcli
 ├── user      list | search | get | dm-open
 ├── later     list | save | complete | archive | reopen | remove | remind
 ├── unreads
-├── inbox     wait
+├── inbox     wait | watch
 ├── watch
 ├── canvas    create | get | edit
 ├── workflow  list | preview | get | run
@@ -117,6 +117,22 @@ slackcli inbox wait --after "$after" --timeout 2h
 
 It prints `inbox`'s fields plus `after`, the `--after` to pass to the next run (the newest item's `ts`) so that nothing is missed between two runs, and `timed_out: true` with no items when `--timeout` runs out; both exit 0. With `--after`, what came before the command started, and what came while the connection was down, is looked for through the search behind `inbox`. A channel message that neither mentions you nor replies in a thread you posted in costs no API call.
 
+`inbox watch` is the streaming form, for an agent that should be told of each new item without asking: it never exits on its own and prints one compact JSON line per new item (the fields of an `inbox` item, `text` cut to 200 characters by `--max-body-chars`), nothing else on stdout. An item comes again only when a newer message from someone else lands in the same conversation or thread. At start, after each reconnection and when a message could not be judged, the search behind `inbox` looks for what came while nothing listened. Transient failures (network, VPN down, rate limits) go to stderr and are tried again; it exits (status 1) only on what waiting will not fix, such as credentials Slack rejects.
+
+```bash
+slackcli inbox watch                       # resumes from the "default" state
+slackcli inbox watch --state review        # one state per agent that watches
+slackcli inbox watch --no-state --since 2h --exclude-channel D0123456789
+```
+
+It keeps its cursor and the items it printed in a state file (in the cache directory, one per `--state` name and workspace), so the same command run again, such as a Monitor re-armed after its timeout, prints what came in between and nothing twice. Agents that watch at the same time each need their own `--state`: an item printed under one name is not printed again under it. A cursor older than 3 days is brought forward. Without a state file (first run, or `--no-state`) it starts at `--since`, by default now; `--since` (a ts, `12h`, `2d` or a day) also overrides the saved cursor. `--exclude-channel` drops the items of conversations another agent owns. Bots never make an item, so a DM with an app never shows up.
+
+Under Claude Code's Monitor tool, where each stdout line is one notification, run it with the longest timeout and re-arm it with the same command when it ends:
+
+```text
+Monitor(command: "slackcli inbox watch --state review", timeout_ms: 1800000)
+```
+
 ## Letting a human review
 
 `message compose` opens an editor in your browser with the text filled in. The command waits until you send or cancel, then prints what happened.
@@ -166,7 +182,7 @@ Saved credentials live in `~/.config/slackcli/credentials.json`. On macOS the se
 ## Output
 
 - Results are JSON on stdout, with empty fields removed: on one line, or indented when stdout is a terminal.
-- Warnings and hints are part of the result, in its `warnings` and `hints` arrays, and most successful commands write nothing on stderr. Stderr gets the error of a command that failed (and the warnings that came before it), the notes of the few `auth` commands that print text, the notes of the long-running commands while they wait (`watch`, a stream rather than one result, and `inbox wait`: connections and reconnections; `message wait`: Slack unreachable and back), and, when it is a terminal, the progress of `message compose` while it waits for a human. An error is not JSON: never `2>&1 | jq`; keep stderr apart (`2>err.txt`) and check the exit code before parsing.
+- Warnings and hints are part of the result, in its `warnings` and `hints` arrays, and most successful commands write nothing on stderr. Stderr gets the error of a command that failed (and the warnings that came before it), the notes of the few `auth` commands that print text, the notes of the long-running commands while they wait (`watch` and `inbox watch`, streams rather than one result, and `inbox wait`: connections, reconnections and transient errors; `message wait`: Slack unreachable and back), and, when it is a terminal, the progress of `message compose` while it waits for a human. An error is not JSON: never `2>&1 | jq`; keep stderr apart (`2>err.txt`) and check the exit code before parsing.
 - Messages have `ts`, which identifies them, and `time`, the same instant as a local date and time.
 - A list command always prints its list, `[]` when empty, and `next_cursor` when there is more (pass it to `--cursor`).
 - Files attached to messages are downloaded to the cache directory and listed with their local `path`. A file that Slack does not host, such as a Google Docs link, is listed with `"external": true` and its `url` instead. `--no-download` (`message get`, `message list`, `search`) lists them without downloading anything.
@@ -236,10 +252,10 @@ This lowers the risk; it does not remove it. Slack may look at more than headers
 | `SLACK_COOKIE_D` | The browser `d` cookie (`xoxd-…`), needed with an `xoxc-` token. |
 | `SLACK_WORKSPACE_URL` | Default for `--workspace`. |
 | `SLACKCLI_SAFE_MODE` | Turns safe mode on. |
-| `SLACKCLI_COMMAND_TIMEOUT_MS` | Time limit of a command (default 30000). `watch`, `inbox wait`, `message wait`, `message compose` and uploads (`message send --attach`, `message draft create/update --attach`) have none. |
+| `SLACKCLI_COMMAND_TIMEOUT_MS` | Time limit of a command (default 30000). `watch`, `inbox wait`, `inbox watch`, `message wait`, `message compose` and uploads (`message send --attach`, `message draft create/update --attach`) have none. |
 | `SLACKCLI_API_TIMEOUT_MS` | Time limit of one Slack request (default 20000). An upload fails when no byte of the file is sent for that long, or when no answer comes within 2 minutes (or that long, if longer) after the last one. |
 | `SLACKCLI_RATE_LIMIT_MAX_WAIT_MS` | How long to wait and retry when Slack rate-limits (default 0: fail at once). |
-| `SLACKCLI_REQUIRE_VPN` | On a Mac with GlobalProtect installed, slackcli sends nothing to Slack while the VPN tunnel is down (no `utun` interface that is up with a non-link-local IPv4): Slack signs the whole session out, desktop app and phone included, when the cookie shows up from a new address. The request fails with `vpn_down` in the audit log; `message wait`, `inbox wait` and `watch` keep waiting until the VPN is back. `0` turns the check off, `1` applies it on a Mac without GlobalProtect. Other machines are never checked. |
+| `SLACKCLI_REQUIRE_VPN` | On a Mac with GlobalProtect installed, slackcli sends nothing to Slack while the VPN tunnel is down (no `utun` interface that is up with a non-link-local IPv4): Slack signs the whole session out, desktop app and phone included, when the cookie shows up from a new address. The request fails with `vpn_down` in the audit log; `message wait`, `inbox wait`, `inbox watch` and `watch` keep waiting until the VPN is back (no request leaves meanwhile). `0` turns the check off, `1` applies it on a Mac without GlobalProtect. Other machines are never checked. |
 | `SLACKCLI_KEYCHAIN_TIMEOUT_MS` | Time limit of a macOS keychain call (default 3000). |
 | `SLACKCLI_DEBUG` | Set to 1 to trace every Slack call and wait on stderr, with durations (see [Output](#output)). |
 | `SLACKCLI_USER_AGENT` | The User-Agent of every request, instead of the one chosen (see [Browser sessions and the User-Agent](#browser-sessions-and-the-user-agent)). |
