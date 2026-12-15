@@ -39,6 +39,11 @@ func waitHarness(t *testing.T, events []string, serve func(method string, params
 	h := newHarness(t, func(method string, params map[string]any) map[string]any {
 		switch method {
 		case "auth.test":
+			if serve != nil {
+				if resp := serve(method, params); resp != nil {
+					return resp
+				}
+			}
 			return map[string]any{"user_id": "U000000001", "url": "https://acme.slack.com/"}
 		case "rtm.connect":
 			if serve != nil {
@@ -417,6 +422,34 @@ func TestWaitRetriesARateLimitedFirstConnection(t *testing.T) {
 		t.Fatalf("printed %s after %d connections", h.stdout.String(), connects.Load())
 	}
 	if got := stderr.String(); !strings.Contains(got, "Cannot connect to Slack yet") || !strings.Contains(got, "rate limited") {
+		t.Errorf("stderr:\n%s", got)
+	}
+}
+
+// Started while Slack cannot be reached (a network or a VPN that is down),
+// the wait does not end on its first call, auth.test: it is tried again,
+// as the first connection is.
+func TestWaitRetriesAFailingSetup(t *testing.T) {
+	ts := tsAgo(-time.Minute)
+	events := []string{event(`"channel":"D000000003","channel_type":"im","user":"U000000009","text":"ping","ts":"` + ts + `"`)}
+	var authTests atomic.Int32
+	h := waitHarness(t, events, func(method string, params map[string]any) map[string]any {
+		switch {
+		case method == "auth.test" && authTests.Add(1) == 1:
+			return map[string]any{"ok": false, "error": "internal_error"}
+		case method == "conversations.history" && params["channel"] == "D000000003":
+			return map[string]any{"messages": []any{map[string]any{"ts": ts, "user": "U000000009", "text": "ping"}}}
+		}
+		return nil
+	})
+	streamOptions.Backoff = func(int) time.Duration { return time.Millisecond }
+	stderr := &lockedBuffer{}
+	h.rt.Stderr = stderr
+	out := h.runWait(t)
+	if items := out["items"].([]any); len(items) != 1 || authTests.Load() < 2 {
+		t.Fatalf("printed %s after %d auth.test calls", h.stdout.String(), authTests.Load())
+	}
+	if got := stderr.String(); !strings.Contains(got, "Cannot connect to Slack yet") {
 		t.Errorf("stderr:\n%s", got)
 	}
 }
