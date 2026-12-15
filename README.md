@@ -53,7 +53,7 @@ slackcli
 │             scheduled list|cancel | compose | draft list|create|update|delete
 ├── search    all | messages | files
 ├── channel   list | info | new | invite | mark
-├── user      list | search | get | dm-open
+├── user      list | search | get | org-chart | dm-open
 ├── later     list | save | complete | archive | reopen | remove | remind
 ├── unreads
 ├── inbox     wait | watch

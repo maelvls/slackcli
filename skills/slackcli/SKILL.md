@@ -35,6 +35,7 @@ One call each. Messages carry `time` (their `ts` as a local date and time) and `
 - One thread: `message list "<message-url>"`.
 - The DM with someone: `user get <handle|email|name>` for their ID, then `message list U…`. It fails when no DM exists; nothing is opened. A user printed with `"email_verified": false` was matched to the email by Slack's people search only (Slack hides that member's email): check the name and title before using the ID, and never send to it on that match alone.
 - Someone whose exact handle or name you do not know: `user search <words>` (part of a name, a handle, a title) prints the candidates, best match first. `user get` only takes an exact handle, email or name, and prints one user.
+- Who someone reports to, which team they are on now, who reports to them: `user org-chart [user]` (default: you) prints their manager chain (manager first, up to the CEO), peers and direct reports, each with name, title and `report_count`. Slack fills it from the HR directory, so it is current; `user get` has no manager field.
 - Who said what, anywhere: `search messages "<words> from:@handle in:#channel" --no-download`. Results carry `channel_name`, `time`, `author.name` and a `permalink` to pass to `message list`.
 - A channel whose exact name you do not know: `channel list --name <text>` (add `--all` for channels you are not in). A known name needs no lookup: pass `#name`.
 - What a channel is about: `channel info <#name|id|url>` prints its topic, purpose, member count and whether you are in it.

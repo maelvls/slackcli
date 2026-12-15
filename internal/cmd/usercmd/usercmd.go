@@ -9,6 +9,7 @@ import (
 
 	"github.com/maelvls/slackcli/internal/clictx"
 	"github.com/maelvls/slackcli/internal/cmd/cmdutil"
+	"github.com/maelvls/slackcli/internal/jsonx"
 	"github.com/maelvls/slackcli/internal/slack/users"
 )
 
@@ -37,7 +38,7 @@ func New(rt *clictx.Context) *cobra.Command {
 		Short: "Workspace user directory",
 		Args:  cobra.NoArgs,
 	}
-	cmd.AddCommand(newListCommand(rt), newSearchCommand(rt), newGetCommand(rt), newDMOpenCommand(rt))
+	cmd.AddCommand(newListCommand(rt), newSearchCommand(rt), newGetCommand(rt), newOrgChartCommand(rt), newDMOpenCommand(rt))
 	return cmd
 }
 
@@ -172,7 +173,10 @@ hint that says so: the match is the search's word only. Check it before
 acting on it (the commands that act on a user, such as "channel invite",
 "user dm-open" and "search --user", refuse such a match). email_verified
 is absent otherwise, which does not mean that an email was checked: a
-user given by ID or handle has none either.`,
+user given by ID or handle has none either.
+
+The user's manager, manager chain and direct reports are not part of it:
+"user org-chart <user>" prints them.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -197,6 +201,75 @@ user given by ID or handle has none either.`,
 		},
 	}
 	clictx.AddWorkspaceFlag(cmd, &workspace)
+	return cmd
+}
+
+func newOrgChartCommand(rt *clictx.Context) *cobra.Command {
+	var (
+		workspace              string
+		allPeers, refreshUsers bool
+	)
+	cmd := &cobra.Command{
+		Use:   "org-chart [user]",
+		Short: "Show who a user reports to, their peers and their direct reports",
+		Long: `Show where a user sits in the organisation: their manager and the
+manager chain up to the top, their peers (the others under the same
+manager) and their direct reports. Without <user>, the caller's own.
+
+` + userArgHelp + `
+
+It asks the org chart of Slack's own profile view
+(users.profile.relationships.getOrgChart, read-only), which Enterprise
+Grid workspaces fill from their HR directory; it needs browser
+credentials. A member Slack knows no manager for (a bot, a guest, the top
+of the organisation) has an empty manager_chain, with a hint when nobody
+reports to them either.
+
+Prints {"user": …, "manager_chain": […], "peers": […], "direct_reports":
+[…]}. manager_chain starts with the user's manager, then that manager's
+manager, and so on to the top. Each person has id, real_name, title and
+report_count (how many people report to them directly). The lists are []
+when empty. With --all-peers, each manager of the chain also has "peers":
+the others under their own manager (the wider org at every level).`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			ws := rt.EffectiveWorkspace(workspace)
+			payload, err := clictx.WithAutoRefresh(ctx, rt, func() (users.OrgChart, error) {
+				r, err := rt.Client(ctx, ws)
+				if err != nil {
+					return users.OrgChart{}, err
+				}
+				var userID string
+				if len(args) == 0 {
+					who, err := r.Client.API(ctx, "auth.test", nil)
+					if err != nil {
+						return users.OrgChart{}, err
+					}
+					if userID = jsonx.Str(who["user_id"]); userID == "" {
+						return users.OrgChart{}, fmt.Errorf("auth.test did not say who you are: pass <user>")
+					}
+				} else if userID, err = users.ResolveUserID(ctx, r.Client, args[0]); err != nil {
+					return users.OrgChart{}, err
+				}
+				return users.FetchOrgChart(ctx, r.Client, userID, users.OrgChartOptions{
+					AllPeers:       allPeers,
+					Resolve:        true,
+					ResolveOptions: users.ResolveOptions{ForceRefresh: refreshUsers},
+				})
+			})
+			if err != nil {
+				return err
+			}
+			if len(payload.ManagerChain) == 0 && len(payload.DirectReports) == 0 {
+				rt.ResultHintf("Slack's org chart has no manager and no direct reports for %s: its profile is not linked to the HR directory (a bot, a guest, or a workspace without org data).", payload.User.ID)
+			}
+			return cmdutil.PrintList(rt, payload, "manager_chain", "peers", "direct_reports")
+		},
+	}
+	clictx.AddWorkspaceFlag(cmd, &workspace)
+	cmd.Flags().BoolVar(&allPeers, "all-peers", false, "Also list the peers of every manager of the chain")
+	cmd.Flags().BoolVar(&refreshUsers, "refresh-users", false, "Fetch every name and title again instead of using the 24h user cache")
 	return cmd
 }
 
