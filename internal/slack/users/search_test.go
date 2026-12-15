@@ -65,7 +65,7 @@ func TestSearchUsersAsksPeopleSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := SearchResult{Total: 2, Users: []CompactUser{
+	want := SearchResult{Total: 2, FromPeopleSearch: true, Users: []CompactUser{
 		{ID: "U00000001A", Name: "jdoe", RealName: "Jane Doe", DisplayName: "jdoe", Title: "R&D <Engineer>"},
 		{ID: "U00000002B", Name: "john", RealName: `John "Jo" Doeson`, DisplayName: "john"},
 	}}

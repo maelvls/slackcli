@@ -108,7 +108,12 @@ and accents: slow in large workspaces. "user get" finds a bot or a
 deactivated member by handle, email or ID.
 
 Prints {"users": […], "total": …}, best match first. Each user has id,
-name (the handle), real_name, display_name and title; a directory scan,
+name (the handle), real_name, display_name, title, "deleted": true for a
+deactivated member (the people search lists them, users.info tells
+them apart: one call per member not in the 24h user cache), their status
+when they have one (status_text, status_emoji, status_expiration), and
+ooo_message when Slack gives one; a directory scan, which leaves
+deactivated members out,
 and an email address looked up as such, add email and tz, which the
 people search does not give ("user get <id>" does). "users" is [] when
 nobody matches. total is how many members match, when Slack says: when it
@@ -128,7 +133,13 @@ cut short is reported in "warnings".`,
 				if err != nil {
 					return users.SearchResult{}, err
 				}
-				return users.SearchUsers(ctx, r.Client, query, limit)
+				result, err := users.SearchUsers(ctx, r.Client, query, limit)
+				if err != nil || !result.FromPeopleSearch {
+					return result, err
+				}
+				// Slack's people search lists deactivated members
+				// without saying so: users.info does.
+				return result, users.MarkDeactivated(ctx, r.Client, result.Users, users.ResolveOptions{})
 			})
 			if err != nil {
 				return err
@@ -161,9 +172,11 @@ func newGetCommand(rt *clictx.Context) *cobra.Command {
 ` + userArgHelp + `
 
 Prints the user: id, name (the handle), real_name, display_name, email,
-title, tz, is_bot, deleted, status_text, status_emoji, status_expiration.
-Fails when nobody matches, or when a name designates several members (the
-error lists their IDs).
+title, tz, is_bot, deleted (true for a deactivated member), status_text,
+status_emoji and status_expiration (the status, e.g. "Out sick", and
+when it ends as a Unix time; absent without a status). Fails when nobody
+matches, or when a name designates several members (the error lists
+their IDs).
 
 Slack hides the email of many members from browser credentials. When the
 people search finds one member, and only one, for an email address, and

@@ -15,6 +15,7 @@ import (
 	"github.com/maelvls/slackcli/internal/auth"
 	"github.com/maelvls/slackcli/internal/clictx"
 	"github.com/maelvls/slackcli/internal/slackapi"
+	"github.com/maelvls/slackcli/internal/testenv"
 )
 
 type call struct {
@@ -38,6 +39,7 @@ func newHarness(t *testing.T) *harness {
 	for _, env := range []string{"SLACK_TOKEN", "SLACK_COOKIE_D", "SLACK_COOKIE", "SLACK_WORKSPACE_URL"} {
 		t.Setenv(env, "")
 	}
+	testenv.Isolate(t) // the user cache
 	h := &harness{t: t, stdout: &bytes.Buffer{}}
 	store := &auth.Store{Path: filepath.Join(t.TempDir(), "credentials.json")}
 	if err := store.Upsert(auth.Workspace{

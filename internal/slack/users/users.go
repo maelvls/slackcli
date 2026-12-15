@@ -40,6 +40,9 @@ type CompactUser struct {
 	// StatusExpiration is a Unix time in seconds; 0 means the status does
 	// not expire.
 	StatusExpiration int64 `json:"status_expiration,omitempty"`
+	// OOOMessage is the out-of-office message of the profile, when Slack
+	// gives it (the people search does).
+	OOOMessage string `json:"ooo_message,omitempty"`
 }
 
 // ToCompactUser converts a raw Slack user object (users.info, users.list).
@@ -55,6 +58,7 @@ func ToCompactUser(u map[string]any) CompactUser {
 		TZ:          jsonx.Str(u["tz"]),
 		StatusText:  jsonx.Str(profile["status_text"]),
 		StatusEmoji: jsonx.Str(profile["status_emoji"]),
+		OOOMessage:  jsonx.Str(profile["ooo_message"]),
 	}
 	if out.RealName == "" {
 		out.RealName = jsonx.Str(profile["real_name"])
@@ -65,7 +69,9 @@ func ToCompactUser(u map[string]any) CompactUser {
 	if b, ok := u["deleted"].(bool); ok {
 		out.Deleted = &b
 	}
-	if n, ok := jsonx.Int64(profile["status_expiration"]); ok {
+	// Slack keeps the expiration of a status that is gone: without a
+	// status it means nothing.
+	if n, ok := jsonx.Int64(profile["status_expiration"]); ok && (out.StatusText != "" || out.StatusEmoji != "") {
 		out.StatusExpiration = n
 	}
 	return out
@@ -280,6 +286,36 @@ func GetUser(ctx context.Context, client *slackapi.Client, input string, opts Ge
 		return CompactUser{}, fmt.Errorf("looking up user %s: users.info returned no user", found[0].id)
 	}
 	return ToCompactUser(u), nil
+}
+
+// MarkDeactivated sets Deleted to true on the users that lack it and are
+// deactivated, from users.info
+// (through the cache of ResolveByID): Slack's people search lists
+// deactivated members without saying so. Like ResolveByID it is an
+// enrichment: users that cannot be looked up keep Deleted unset, and the
+// error is non-nil only when the command must be abandoned.
+func MarkDeactivated(ctx context.Context, client *slackapi.Client, list []CompactUser, opts ResolveOptions) error {
+	var ids []string
+	for _, u := range list {
+		if u.Deleted == nil {
+			ids = append(ids, u.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	byID, err := ResolveByID(ctx, client, ids, opts)
+	if err != nil {
+		return err
+	}
+	for i := range list {
+		// Only a deactivated member is marked: "deleted": false on every
+		// other result would say nothing a reader needs.
+		if u, ok := byID[list[i].ID]; ok && list[i].Deleted == nil && u.Deleted != nil && *u.Deleted {
+			list[i].Deleted = u.Deleted
+		}
+	}
+	return nil
 }
 
 // maxGroupDMUsers is Slack's limit on the users of a group DM.
