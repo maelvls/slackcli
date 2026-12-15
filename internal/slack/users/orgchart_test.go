@@ -2,6 +2,7 @@ package users
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -106,5 +107,32 @@ func TestFetchOrgChartMissing(t *testing.T) {
 	r := orgRecorder(t, map[string]any{"ok": true, "levels": []any{}})
 	if _, err := FetchOrgChart(t.Context(), r.client(), "UALICE0001", OrgChartOptions{}); err == nil {
 		t.Fatal("want an error when the answer has no level for the user")
+	}
+}
+
+func TestFetchOrgChartStopsAtALevelWithoutFocus(t *testing.T) {
+	// A level of the chain without a focus (a manager Slack does not
+	// name): the manager above it must not be printed as the manager.
+	r := orgRecorder(t, map[string]any{"ok": true, "levels": []any{
+		map[string]any{"focus": orgP("UALICE0001", 0), "peers": []any{orgP("UALICE0001", 0)}},
+		map[string]any{"focus": nil, "peers": []any{}},
+		map[string]any{"focus": orgP("UTOP000001", 1), "peers": []any{}},
+	}})
+	got, err := FetchOrgChart(t.Context(), r.client(), "UALICE0001", OrgChartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ManagerChain) != 0 {
+		t.Errorf("manager chain = %+v, want none", got.ManagerChain)
+	}
+}
+
+func TestFetchOrgChartStandardTokenSaysBrowserCredentials(t *testing.T) {
+	r := &recorder{serve: func(string, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": false, "error": "not_allowed_token_type"}, nil
+	}}
+	_, err := FetchOrgChart(t.Context(), r.userTokenClient(), "UALICE0001", OrgChartOptions{})
+	if err == nil || !strings.Contains(err.Error(), "browser credentials") || !strings.Contains(err.Error(), "not_allowed_token_type") {
+		t.Errorf("err = %v, want one that asks for browser credentials", err)
 	}
 }

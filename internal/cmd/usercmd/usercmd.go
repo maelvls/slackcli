@@ -230,7 +230,8 @@ Prints {"user": …, "manager_chain": […], "peers": […], "direct_reports":
 manager, and so on to the top. Each person has id, real_name, title and
 report_count (how many people report to them directly). The lists are []
 when empty. With --all-peers, each manager of the chain also has "peers":
-the others under their own manager (the wider org at every level).`,
+the others under their own manager (the wider org at every level), absent
+when there are none (at the top).`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()

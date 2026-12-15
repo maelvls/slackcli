@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/maelvls/slackcli/internal/appinfo"
 	"github.com/maelvls/slackcli/internal/jsonx"
 	"github.com/maelvls/slackcli/internal/slackapi"
 )
@@ -60,6 +61,9 @@ type orgLevel struct {
 func FetchOrgChart(ctx context.Context, client *slackapi.Client, userID string, opts OrgChartOptions) (OrgChart, error) {
 	resp, err := client.API(ctx, "users.profile.relationships.getOrgChart", map[string]any{"user": userID})
 	if err != nil {
+		if !client.Auth().IsBrowser() && !slackapi.IsAuthError(err) {
+			return OrgChart{}, fmt.Errorf("getting the org chart of %s (Slack serves it to browser credentials: import them with `%s auth import-desktop`, or import-chrome, import-brave, import-firefox): %w", userID, appinfo.Name, err)
+		}
 		return OrgChart{}, fmt.Errorf("getting the org chart of %s: %w", userID, err)
 	}
 	var levels []orgLevel
@@ -81,11 +85,14 @@ func FetchOrgChart(ctx context.Context, client *slackapi.Client, userID string, 
 		chart.DirectReports = levels[0].peers
 		levels = levels[1:]
 	}
+	// The chain stops at the first level without a focus: skipping it
+	// would print the manager above it as the manager of the level below.
 	var chain []orgLevel
 	for _, level := range levels {
-		if level.focus != nil {
-			chain = append(chain, level)
+		if level.focus == nil {
+			break
 		}
+		chain = append(chain, level)
 	}
 	if len(chain) == 0 || chain[0].focus.ID != userID {
 		return OrgChart{}, fmt.Errorf("Slack returned no org chart for %s", userID)
