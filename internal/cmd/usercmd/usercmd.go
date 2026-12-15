@@ -139,7 +139,13 @@ cut short is reported in "warnings".`,
 				}
 				// Slack's people search lists deactivated members
 				// without saying so: users.info does.
-				return result, users.MarkDeactivated(ctx, r.Client, result.Users, users.ResolveOptions{})
+				unchecked, err := users.MarkDeactivated(ctx, r.Client, result.Users, users.ResolveOptions{})
+				if len(unchecked) > 0 {
+					result.Warnings = append(result.Warnings, fmt.Sprintf(
+						"%d of the users found could not be checked for deactivation (users.info failed or was rate limited): %s may have left; \"user get <id>\" tells",
+						len(unchecked), strings.Join(unchecked, ", ")))
+				}
+				return result, err
 			})
 			if err != nil {
 				return err

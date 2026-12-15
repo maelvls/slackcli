@@ -832,13 +832,28 @@ func TestMarkDeactivated(t *testing.T) {
 	}}
 	yes := true
 	list := []CompactUser{{ID: "U00000HERE"}, {ID: "U000000GONE"}, {ID: "U0000KNOWN", Deleted: &yes}}
-	if err := MarkDeactivated(t.Context(), r.client(), list, ResolveOptions{CacheDir: t.TempDir()}); err != nil {
-		t.Fatal(err)
+	unchecked, err := MarkDeactivated(t.Context(), r.client(), list, ResolveOptions{CacheDir: t.TempDir()})
+	if err != nil || len(unchecked) != 0 {
+		t.Fatal(unchecked, err)
 	}
 	if list[0].Deleted != nil || list[1].Deleted == nil || !*list[1].Deleted || !*list[2].Deleted {
 		t.Errorf("got %+v", list)
 	}
 	if n := len(r.methods()); n != 2 {
 		t.Errorf("%d users.info calls, want 2: a user whose state is known is not looked up", n)
+	}
+}
+
+func TestMarkDeactivatedReportsTheUsersItCouldNotCheck(t *testing.T) {
+	r := &recorder{serve: func(_ string, params map[string]any) (map[string]any, error) {
+		if params["user"] == "U0000FAILS" {
+			return nil, &slackapi.APIError{Method: "users.info", Code: "user_not_visible"}
+		}
+		return map[string]any{"ok": true, "user": map[string]any{"id": params["user"], "deleted": false}}, nil
+	}}
+	list := []CompactUser{{ID: "U00000HERE"}, {ID: "U0000FAILS"}}
+	unchecked, err := MarkDeactivated(t.Context(), r.client(), list, ResolveOptions{CacheDir: t.TempDir()})
+	if err != nil || !reflect.DeepEqual(unchecked, []string{"U0000FAILS"}) {
+		t.Errorf("unchecked = %v, err = %v", unchecked, err)
 	}
 }

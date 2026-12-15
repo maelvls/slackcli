@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/maelvls/slackcli/internal/jsonx"
+	"github.com/maelvls/slackcli/internal/slack/enrich"
 	"github.com/maelvls/slackcli/internal/slackapi"
 )
 
@@ -289,12 +290,13 @@ func GetUser(ctx context.Context, client *slackapi.Client, input string, opts Ge
 }
 
 // MarkDeactivated sets Deleted to true on the users that lack it and are
-// deactivated, from users.info
-// (through the cache of ResolveByID): Slack's people search lists
-// deactivated members without saying so. Like ResolveByID it is an
-// enrichment: users that cannot be looked up keep Deleted unset, and the
-// error is non-nil only when the command must be abandoned.
-func MarkDeactivated(ctx context.Context, client *slackapi.Client, list []CompactUser, opts ResolveOptions) error {
+// deactivated, from users.info (through the cache of ResolveByID): Slack's
+// people search lists deactivated members without saying so. It is an
+// enrichment: it returns the IDs of the users it could not check (a rate
+// limit, a failed users.info), whose Deleted stays unset like that of an
+// active member, for the caller to warn about; the error is non-nil only
+// when the command must be abandoned.
+func MarkDeactivated(ctx context.Context, client *slackapi.Client, list []CompactUser, opts ResolveOptions) (unchecked []string, err error) {
 	var ids []string
 	for _, u := range list {
 		if u.Deleted == nil {
@@ -302,20 +304,29 @@ func MarkDeactivated(ctx context.Context, client *slackapi.Client, list []Compac
 		}
 	}
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
-	byID, err := ResolveByID(ctx, client, ids, opts)
+	// ResolveByID's own warning is about names left as bare IDs, which is
+	// not what is missing here: the caller says it instead.
+	quiet, _ := enrich.Collect(ctx)
+	byID, err := ResolveByID(quiet, client, ids, opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i := range list {
+		u, ok := byID[list[i].ID]
+		switch {
+		case !ok:
+			if list[i].Deleted == nil {
+				unchecked = append(unchecked, list[i].ID)
+			}
 		// Only a deactivated member is marked: "deleted": false on every
 		// other result would say nothing a reader needs.
-		if u, ok := byID[list[i].ID]; ok && list[i].Deleted == nil && u.Deleted != nil && *u.Deleted {
+		case list[i].Deleted == nil && u.Deleted != nil && *u.Deleted:
 			list[i].Deleted = u.Deleted
 		}
 	}
-	return nil
+	return unchecked, nil
 }
 
 // maxGroupDMUsers is Slack's limit on the users of a group DM.
