@@ -132,12 +132,19 @@ func TestAPIRedirectNeverReachesTheSecondServer(t *testing.T) {
 }
 
 // The no-redirect policy is the API's: the client handed out for downloads
-// and uploads is the caller's, untouched.
+// and uploads follows redirects as the caller's does, and the caller's is
+// untouched. It is a copy whose transport refuses requests while the VPN
+// is down (see netgate).
 func TestHTTPClientIsNotGivenTheAPIRedirectPolicy(t *testing.T) {
-	given := &http.Client{}
+	given := &http.Client{Timeout: time.Minute}
 	c := New(Auth{Type: AuthStandard, Token: "xoxb-1"}, "", WithHTTPClient(given))
-	if c.HTTPClient() != given || given.CheckRedirect != nil {
-		t.Fatalf("HTTPClient() = %p with CheckRedirect set = %v, want the client given (%p), unchanged", c.HTTPClient(), given.CheckRedirect != nil, given)
+	got := c.HTTPClient()
+	if got.CheckRedirect != nil || given.CheckRedirect != nil || given.Transport != nil {
+		t.Fatalf("HTTPClient() has CheckRedirect set = %v; given client changed: CheckRedirect %v, Transport %v",
+			got.CheckRedirect != nil, given.CheckRedirect != nil, given.Transport)
+	}
+	if got.Timeout != given.Timeout {
+		t.Errorf("HTTPClient().Timeout = %s, want the given client's %s", got.Timeout, given.Timeout)
 	}
 }
 

@@ -13,8 +13,44 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/maelvls/slackcli/internal/netgate"
 	"github.com/maelvls/slackcli/internal/slackapi"
 )
+
+// The calls before the stream wait for the network (the VPN here) as the
+// first connection does; another error, or ctx, ends them at once.
+func TestRetrySetup(t *testing.T) {
+	down := &slackapi.NetworkError{Method: "auth.test", Err: &netgate.DownError{Host: "slack.com"}}
+	var waits []time.Duration
+	opts := Options{
+		Backoff: func(attempt int) time.Duration { return time.Duration(attempt) * time.Millisecond },
+		OnRetry: func(_ error, wait time.Duration) { waits = append(waits, wait) },
+	}
+
+	calls := 0
+	err := RetrySetup(context.Background(), opts, func() error {
+		if calls++; calls < 3 {
+			return down
+		}
+		return nil
+	})
+	if err != nil || calls != 3 || len(waits) != 2 || waits[1] != 2*time.Millisecond {
+		t.Errorf("RetrySetup = %v after %d calls, waits %v; want nil after 3 calls, waits [1ms 2ms]", err, calls, waits)
+	}
+
+	calls = 0
+	denied := errors.New("invalid_auth")
+	if err := RetrySetup(context.Background(), opts, func() error { calls++; return denied }); err != denied || calls != 1 {
+		t.Errorf("RetrySetup = %v after %d calls, want invalid_auth after 1", err, calls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	opts.Backoff = func(int) time.Duration { return time.Hour }
+	opts.OnRetry = func(error, time.Duration) { cancel() }
+	if err := RetrySetup(ctx, opts, func() error { return down }); !errors.Is(err, context.Canceled) {
+		t.Errorf("RetrySetup cancelled during a pause = %v, want context.Canceled", err)
+	}
+}
 
 // fakeSlack is a WebSocket server and the rtm.connect that points at it.
 // Each connection is served by the next of the given functions; the last
