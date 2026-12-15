@@ -733,10 +733,16 @@ var readOnlyVerbs = map[string]bool{
 	"get": true, "lookup": true, "counts": true, "members": true, "search": true,
 }
 
+// readOnlyMethods are read-only methods whose last segment is not one of
+// readOnlyVerbs.
+var readOnlyMethods = map[string]bool{
+	"users.profile.relationships.getOrgChart": true,
+}
+
 // isReadOnlyMethod reports whether an API method obviously changes nothing,
 // judging by its name. When in doubt it answers false.
 func isReadOnlyMethod(method string) bool {
-	if strings.HasPrefix(method, "search.") {
+	if strings.HasPrefix(method, "search.") || readOnlyMethods[method] {
 		return true
 	}
 	return readOnlyVerbs[method[strings.LastIndex(method, ".")+1:]]

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/maelvls/slackcli/internal/jsonx"
+	"github.com/maelvls/slackcli/internal/slack/enrich"
 	"github.com/maelvls/slackcli/internal/slackapi"
 )
 
@@ -40,6 +41,9 @@ type CompactUser struct {
 	// StatusExpiration is a Unix time in seconds; 0 means the status does
 	// not expire.
 	StatusExpiration int64 `json:"status_expiration,omitempty"`
+	// OOOMessage is the out-of-office message of the profile, when Slack
+	// gives it (the people search does).
+	OOOMessage string `json:"ooo_message,omitempty"`
 }
 
 // ToCompactUser converts a raw Slack user object (users.info, users.list).
@@ -55,6 +59,7 @@ func ToCompactUser(u map[string]any) CompactUser {
 		TZ:          jsonx.Str(u["tz"]),
 		StatusText:  jsonx.Str(profile["status_text"]),
 		StatusEmoji: jsonx.Str(profile["status_emoji"]),
+		OOOMessage:  jsonx.Str(profile["ooo_message"]),
 	}
 	if out.RealName == "" {
 		out.RealName = jsonx.Str(profile["real_name"])
@@ -65,7 +70,9 @@ func ToCompactUser(u map[string]any) CompactUser {
 	if b, ok := u["deleted"].(bool); ok {
 		out.Deleted = &b
 	}
-	if n, ok := jsonx.Int64(profile["status_expiration"]); ok {
+	// Slack keeps the expiration of a status that is gone: without a
+	// status it means nothing.
+	if n, ok := jsonx.Int64(profile["status_expiration"]); ok && (out.StatusText != "" || out.StatusEmoji != "") {
 		out.StatusExpiration = n
 	}
 	return out
@@ -280,6 +287,46 @@ func GetUser(ctx context.Context, client *slackapi.Client, input string, opts Ge
 		return CompactUser{}, fmt.Errorf("looking up user %s: users.info returned no user", found[0].id)
 	}
 	return ToCompactUser(u), nil
+}
+
+// MarkDeactivated sets Deleted to true on the users that lack it and are
+// deactivated, from users.info (through the cache of ResolveByID): Slack's
+// people search lists deactivated members without saying so. It is an
+// enrichment: it returns the IDs of the users it could not check (a rate
+// limit, a failed users.info), whose Deleted stays unset like that of an
+// active member, for the caller to warn about; the error is non-nil only
+// when the command must be abandoned.
+func MarkDeactivated(ctx context.Context, client *slackapi.Client, list []CompactUser, opts ResolveOptions) (unchecked []string, err error) {
+	var ids []string
+	for _, u := range list {
+		if u.Deleted == nil {
+			ids = append(ids, u.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	// ResolveByID's own warning is about names left as bare IDs, which is
+	// not what is missing here: the caller says it instead.
+	quiet, _ := enrich.Collect(ctx)
+	byID, err := ResolveByID(quiet, client, ids, opts)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		u, ok := byID[list[i].ID]
+		switch {
+		case !ok:
+			if list[i].Deleted == nil {
+				unchecked = append(unchecked, list[i].ID)
+			}
+		// Only a deactivated member is marked: "deleted": false on every
+		// other result would say nothing a reader needs.
+		case list[i].Deleted == nil && u.Deleted != nil && *u.Deleted:
+			list[i].Deleted = u.Deleted
+		}
+	}
+	return unchecked, nil
 }
 
 // maxGroupDMUsers is Slack's limit on the users of a group DM.

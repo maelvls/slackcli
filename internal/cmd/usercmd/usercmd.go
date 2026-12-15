@@ -9,6 +9,7 @@ import (
 
 	"github.com/maelvls/slackcli/internal/clictx"
 	"github.com/maelvls/slackcli/internal/cmd/cmdutil"
+	"github.com/maelvls/slackcli/internal/jsonx"
 	"github.com/maelvls/slackcli/internal/slack/users"
 )
 
@@ -37,7 +38,7 @@ func New(rt *clictx.Context) *cobra.Command {
 		Short: "Workspace user directory",
 		Args:  cobra.NoArgs,
 	}
-	cmd.AddCommand(newListCommand(rt), newSearchCommand(rt), newGetCommand(rt), newDMOpenCommand(rt))
+	cmd.AddCommand(newListCommand(rt), newSearchCommand(rt), newGetCommand(rt), newOrgChartCommand(rt), newDMOpenCommand(rt))
 	return cmd
 }
 
@@ -107,9 +108,14 @@ and accents: slow in large workspaces. "user get" finds a bot or a
 deactivated member by handle, email or ID.
 
 Prints {"users": […], "total": …}, best match first. Each user has id,
-name (the handle), real_name, display_name and title; a directory scan,
-and an email address looked up as such, add email and tz, which the
-people search does not give ("user get <id>" does). "users" is [] when
+name (the handle), real_name, display_name, title, "deleted": true for a
+deactivated member (the people search lists them, users.info tells
+them apart: one call per member not in the 24h user cache), their status
+when they have one (status_text, status_emoji, status_expiration), and
+ooo_message when Slack gives one; a directory scan, which leaves
+deactivated members out, and an email address looked up as such, add
+email and tz, which the people search does not give ("user get <id>"
+does). "users" is [] when
 nobody matches. total is how many members match, when Slack says: when it
 is more than the users listed, make the query more specific or raise
 --limit (100 at most): "hints" says so. A directory scan that a rate limit
@@ -127,7 +133,19 @@ cut short is reported in "warnings".`,
 				if err != nil {
 					return users.SearchResult{}, err
 				}
-				return users.SearchUsers(ctx, r.Client, query, limit)
+				result, err := users.SearchUsers(ctx, r.Client, query, limit)
+				if err != nil || !result.FromPeopleSearch {
+					return result, err
+				}
+				// Slack's people search lists deactivated members
+				// without saying so: users.info does.
+				unchecked, err := users.MarkDeactivated(ctx, r.Client, result.Users, users.ResolveOptions{})
+				if len(unchecked) > 0 {
+					result.Warnings = append(result.Warnings, fmt.Sprintf(
+						"%d of the users found could not be checked for deactivation (users.info failed or was rate limited): %s may have left; \"user get <id>\" tells",
+						len(unchecked), cmdutil.FirstOf(unchecked, 10)))
+				}
+				return result, err
 			})
 			if err != nil {
 				return err
@@ -160,9 +178,12 @@ func newGetCommand(rt *clictx.Context) *cobra.Command {
 ` + userArgHelp + `
 
 Prints the user: id, name (the handle), real_name, display_name, email,
-title, tz, is_bot, deleted, status_text, status_emoji, status_expiration.
-Fails when nobody matches, or when a name designates several members (the
-error lists their IDs).
+title, tz, is_bot, deleted (true for a deactivated member), status_text,
+status_emoji and status_expiration (the status, e.g. "Out sick", and
+when it ends as a Unix time; absent without a status), and ooo_message
+when Slack gives one. Fails when nobody
+matches, or when a name designates several members (the error lists
+their IDs).
 
 Slack hides the email of many members from browser credentials. When the
 people search finds one member, and only one, for an email address, and
@@ -172,7 +193,10 @@ hint that says so: the match is the search's word only. Check it before
 acting on it (the commands that act on a user, such as "channel invite",
 "user dm-open" and "search --user", refuse such a match). email_verified
 is absent otherwise, which does not mean that an email was checked: a
-user given by ID or handle has none either.`,
+user given by ID or handle has none either.
+
+The user's manager, manager chain and direct reports are not part of it:
+"user org-chart <user>" prints them.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -197,6 +221,79 @@ user given by ID or handle has none either.`,
 		},
 	}
 	clictx.AddWorkspaceFlag(cmd, &workspace)
+	return cmd
+}
+
+func newOrgChartCommand(rt *clictx.Context) *cobra.Command {
+	var (
+		workspace              string
+		allPeers, refreshUsers bool
+	)
+	cmd := &cobra.Command{
+		Use:   "org-chart [user]",
+		Short: "Show who a user reports to, their peers and their direct reports",
+		Long: `Show where a user sits in the organisation: their manager and the
+manager chain up to the top, their peers (the others under the same
+manager) and their direct reports. Without <user>, the caller's own.
+
+` + userArgHelp + `
+
+It asks the org chart of Slack's own profile view
+(users.profile.relationships.getOrgChart, read-only), which Enterprise
+Grid workspaces fill from their HR directory; it needs browser
+credentials. A member Slack knows no manager for (a bot, a guest, the top
+of the organisation) has an empty manager_chain, with a hint when nobody
+reports to them either.
+
+Prints {"user": …, "manager_chain": […], "peers": […], "direct_reports":
+[…]}. manager_chain starts with the user's manager, then that manager's
+manager, and so on to the top. Each person has id, real_name, title and
+report_count (how many people report to them directly). The lists are []
+when empty. With --all-peers, each manager of the chain also has "peers":
+the others under their own manager (the wider org at every level), absent
+when there are none (at the top).`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			ws := rt.EffectiveWorkspace(workspace)
+			payload, err := clictx.WithAutoRefresh(ctx, rt, func() (users.OrgChart, error) {
+				r, err := rt.Client(ctx, ws)
+				if err != nil {
+					return users.OrgChart{}, err
+				}
+				if err := users.RequireBrowserForOrgChart(r.Client); err != nil {
+					return users.OrgChart{}, err
+				}
+				var userID string
+				if len(args) == 0 {
+					who, err := r.Client.API(ctx, "auth.test", nil)
+					if err != nil {
+						return users.OrgChart{}, err
+					}
+					if userID = jsonx.Str(who["user_id"]); userID == "" {
+						return users.OrgChart{}, fmt.Errorf("auth.test did not say who you are: pass <user>")
+					}
+				} else if userID, err = users.ResolveUserID(ctx, r.Client, args[0]); err != nil {
+					return users.OrgChart{}, err
+				}
+				return users.FetchOrgChart(ctx, r.Client, userID, users.OrgChartOptions{
+					AllPeers:       allPeers,
+					Resolve:        true,
+					ResolveOptions: users.ResolveOptions{ForceRefresh: refreshUsers},
+				})
+			})
+			if err != nil {
+				return err
+			}
+			if len(payload.ManagerChain) == 0 && len(payload.DirectReports) == 0 {
+				rt.ResultHintf("Slack's org chart has no manager and no direct reports for %s: its profile is not linked to the HR directory (a bot, a guest, or a workspace without org data).", payload.User.ID)
+			}
+			return cmdutil.PrintList(rt, payload, "manager_chain", "peers", "direct_reports")
+		},
+	}
+	clictx.AddWorkspaceFlag(cmd, &workspace)
+	cmd.Flags().BoolVar(&allPeers, "all-peers", false, "Also list the peers of every manager of the chain")
+	cmd.Flags().BoolVar(&refreshUsers, "refresh-users", false, "Fetch every name and title again instead of using the 24h user cache")
 	return cmd
 }
 

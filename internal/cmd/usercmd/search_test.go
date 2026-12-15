@@ -22,6 +22,15 @@ func searchHarness(t *testing.T, people ...map[string]any) (*harness, *bytes.Buf
 		h.mu.Lock()
 		h.calls = append(h.calls, call{method, params})
 		h.mu.Unlock()
+		if method == "users.info" {
+			// users.info knows who is deactivated; the people search
+			// does not say ("deactivated" is a test-only marker).
+			for _, p := range people {
+				if p["id"] == params["user"] {
+					return map[string]any{"user": map[string]any{"id": p["id"], "deleted": p["deactivated"] == true}}, nil
+				}
+			}
+		}
 		if method != "search.modules.people" {
 			return serve(method, params), nil
 		}
@@ -36,7 +45,11 @@ func searchHarness(t *testing.T, people ...map[string]any) (*harness, *bytes.Buf
 
 func TestSearch(t *testing.T) {
 	jane := map[string]any{"id": "U000000007", "username": "jdoe", "profile": map[string]any{"real_name": "Jane Doe", "title": "Engineer"}}
-	john := map[string]any{"id": "U000000008", "username": "john", "profile": map[string]any{"real_name": "John Doe"}}
+	john := map[string]any{"id": "U000000008", "username": "john", "deactivated": true, "profile": map[string]any{
+		"real_name": "John Doe", "status_text": "", "status_expiration": 1734373799,
+	}}
+	jane["profile"].(map[string]any)["status_text"] = "PTO"
+	jane["profile"].(map[string]any)["status_emoji"] = ":palm_tree:"
 	h, stderr := searchHarness(t, jane, john)
 
 	out, err := h.run("search", "doe")
@@ -44,14 +57,14 @@ func TestSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{"total": float64(2), "users": []any{
-		map[string]any{"id": "U000000007", "name": "jdoe", "real_name": "Jane Doe", "title": "Engineer"},
-		map[string]any{"id": "U000000008", "name": "john", "real_name": "John Doe"},
+		map[string]any{"id": "U000000007", "name": "jdoe", "real_name": "Jane Doe", "title": "Engineer", "status_text": "PTO", "status_emoji": ":palm_tree:"},
+		map[string]any{"id": "U000000008", "name": "john", "real_name": "John Doe", "deleted": true},
 	}}
 	if !reflect.DeepEqual(out, want) || stderr.Len() != 0 {
 		t.Errorf("printed %s, stderr %s", h.stdout, stderr)
 	}
 	wantCalls := []call{{"search.modules.people", map[string]any{"module": "people", "query": "doe", "count": 20, "page": 1}}}
-	if !reflect.DeepEqual(h.calls, wantCalls) {
+	if !reflect.DeepEqual(h.only("search.modules.people"), wantCalls) || len(h.only("users.info")) != 2 {
 		t.Errorf("calls = %+v", h.calls)
 	}
 

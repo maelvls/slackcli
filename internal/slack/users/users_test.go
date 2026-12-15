@@ -216,6 +216,11 @@ func TestToCompactUser(t *testing.T) {
 	if want := (CompactUser{ID: "U22222222", RealName: "From Profile"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v", got)
 	}
+	// Slack keeps the expiration of a status that was cleared.
+	got = ToCompactUser(map[string]any{"id": "U33333333", "profile": map[string]any{"status_text": "", "status_expiration": 1734373799, "ooo_message": "Back on Monday"}})
+	if want := (CompactUser{ID: "U33333333", OOOMessage: "Back on Monday"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
+	}
 	if got := ToCompactUser(map[string]any{}); !reflect.DeepEqual(got, CompactUser{}) {
 		t.Errorf("got %+v", got)
 	}
@@ -224,7 +229,7 @@ func TestToCompactUser(t *testing.T) {
 	// conversion gives the largest int64 on arm64 and the smallest on
 	// amd64).
 	for in, want := range map[float64]int64{1e300: math.MaxInt64, -1e300: math.MinInt64, 1770165109.9: 1770165109} {
-		got := ToCompactUser(map[string]any{"profile": map[string]any{"status_expiration": in}})
+		got := ToCompactUser(map[string]any{"profile": map[string]any{"status_text": "away", "status_expiration": in}})
 		if got.StatusExpiration != want {
 			t.Errorf("status_expiration %g = %d, want %d", in, got.StatusExpiration, want)
 		}
@@ -818,4 +823,37 @@ func TestListUsers(t *testing.T) {
 			t.Errorf("page = %v, cursor %q", names(page), page.NextCursor)
 		}
 	})
+}
+
+func TestMarkDeactivated(t *testing.T) {
+	r := &recorder{serve: func(_ string, params map[string]any) (map[string]any, error) {
+		id := params["user"].(string)
+		return map[string]any{"ok": true, "user": map[string]any{"id": id, "deleted": id == "U000000GONE"}}, nil
+	}}
+	yes := true
+	list := []CompactUser{{ID: "U00000HERE"}, {ID: "U000000GONE"}, {ID: "U0000KNOWN", Deleted: &yes}}
+	unchecked, err := MarkDeactivated(t.Context(), r.client(), list, ResolveOptions{CacheDir: t.TempDir()})
+	if err != nil || len(unchecked) != 0 {
+		t.Fatal(unchecked, err)
+	}
+	if list[0].Deleted != nil || list[1].Deleted == nil || !*list[1].Deleted || !*list[2].Deleted {
+		t.Errorf("got %+v", list)
+	}
+	if n := len(r.methods()); n != 2 {
+		t.Errorf("%d users.info calls, want 2: a user whose state is known is not looked up", n)
+	}
+}
+
+func TestMarkDeactivatedReportsTheUsersItCouldNotCheck(t *testing.T) {
+	r := &recorder{serve: func(_ string, params map[string]any) (map[string]any, error) {
+		if params["user"] == "U0000FAILS" {
+			return nil, &slackapi.APIError{Method: "users.info", Code: "user_not_visible"}
+		}
+		return map[string]any{"ok": true, "user": map[string]any{"id": params["user"], "deleted": false}}, nil
+	}}
+	list := []CompactUser{{ID: "U00000HERE"}, {ID: "U0000FAILS"}}
+	unchecked, err := MarkDeactivated(t.Context(), r.client(), list, ResolveOptions{CacheDir: t.TempDir()})
+	if err != nil || !reflect.DeepEqual(unchecked, []string{"U0000FAILS"}) {
+		t.Errorf("unchecked = %v, err = %v", unchecked, err)
+	}
 }
