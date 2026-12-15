@@ -241,6 +241,9 @@ when there are none (at the top).`,
 				if err != nil {
 					return users.OrgChart{}, err
 				}
+				if err := users.RequireBrowserForOrgChart(r.Client); err != nil {
+					return users.OrgChart{}, err
+				}
 				var userID string
 				if len(args) == 0 {
 					who, err := r.Client.API(ctx, "auth.test", nil)

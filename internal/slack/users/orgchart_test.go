@@ -132,7 +132,10 @@ func TestFetchOrgChartStandardTokenSaysBrowserCredentials(t *testing.T) {
 		return map[string]any{"ok": false, "error": "not_allowed_token_type"}, nil
 	}}
 	_, err := FetchOrgChart(t.Context(), r.userTokenClient(), "UALICE0001", OrgChartOptions{})
-	if err == nil || !strings.Contains(err.Error(), "browser credentials") || !strings.Contains(err.Error(), "not_allowed_token_type") {
+	if err == nil || !strings.Contains(err.Error(), "browser session credentials") || !strings.Contains(err.Error(), "auth import-desktop") {
 		t.Errorf("err = %v, want one that asks for browser credentials", err)
+	}
+	if m := r.methods(); len(m) != 0 {
+		t.Errorf("calls = %v, want none: the token is refused before calling Slack", m)
 	}
 }

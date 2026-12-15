@@ -43,6 +43,17 @@ type OrgChartOptions struct {
 	ResolveOptions ResolveOptions
 }
 
+// RequireBrowserForOrgChart fails, with something to act on, when the
+// credentials of client are not browser ones: Slack serves the org chart
+// to its own client only.
+func RequireBrowserForOrgChart(client *slackapi.Client) error {
+	if client.Auth().IsBrowser() {
+		return nil
+	}
+	return fmt.Errorf(`Slack's org chart (users.profile.relationships.getOrgChart) only works with browser session credentials, not with a bot or user token (xoxb-/xoxp-). `+
+		`Import browser credentials with "%s auth import-desktop" (also: import-chrome, import-brave, import-firefox), or set SLACK_TOKEN to an xoxc- token together with SLACK_COOKIE_D`, appinfo.Name)
+}
+
 type orgLevel struct {
 	focus *OrgPerson
 	peers []OrgPerson
@@ -59,11 +70,11 @@ type orgLevel struct {
 // so on, and its peers are everyone under the same manager as the focus
 // (the focus included).
 func FetchOrgChart(ctx context.Context, client *slackapi.Client, userID string, opts OrgChartOptions) (OrgChart, error) {
+	if err := RequireBrowserForOrgChart(client); err != nil {
+		return OrgChart{}, err
+	}
 	resp, err := client.API(ctx, "users.profile.relationships.getOrgChart", map[string]any{"user": userID})
 	if err != nil {
-		if !client.Auth().IsBrowser() && !slackapi.IsAuthError(err) {
-			return OrgChart{}, fmt.Errorf("getting the org chart of %s (Slack serves it to browser credentials: import them with `%s auth import-desktop`, or import-chrome, import-brave, import-firefox): %w", userID, appinfo.Name, err)
-		}
 		return OrgChart{}, fmt.Errorf("getting the org chart of %s: %w", userID, err)
 	}
 	var levels []orgLevel
