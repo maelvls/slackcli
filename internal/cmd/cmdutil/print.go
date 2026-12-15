@@ -138,3 +138,12 @@ func structKeys(t reflect.Type) []string {
 	}
 	return keys
 }
+
+// FirstOf joins the first n of ids with ", ", and says how many are left
+// out: "U1, U2 and 3 more".
+func FirstOf(ids []string, n int) string {
+	if len(ids) <= n {
+		return strings.Join(ids, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(ids[:n], ", "), len(ids)-n)
+}

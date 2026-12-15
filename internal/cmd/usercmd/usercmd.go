@@ -113,9 +113,9 @@ deactivated member (the people search lists them, users.info tells
 them apart: one call per member not in the 24h user cache), their status
 when they have one (status_text, status_emoji, status_expiration), and
 ooo_message when Slack gives one; a directory scan, which leaves
-deactivated members out,
-and an email address looked up as such, add email and tz, which the
-people search does not give ("user get <id>" does). "users" is [] when
+deactivated members out, and an email address looked up as such, add
+email and tz, which the people search does not give ("user get <id>"
+does). "users" is [] when
 nobody matches. total is how many members match, when Slack says: when it
 is more than the users listed, make the query more specific or raise
 --limit (100 at most): "hints" says so. A directory scan that a rate limit
@@ -143,7 +143,7 @@ cut short is reported in "warnings".`,
 				if len(unchecked) > 0 {
 					result.Warnings = append(result.Warnings, fmt.Sprintf(
 						"%d of the users found could not be checked for deactivation (users.info failed or was rate limited): %s may have left; \"user get <id>\" tells",
-						len(unchecked), strings.Join(unchecked, ", ")))
+						len(unchecked), cmdutil.FirstOf(unchecked, 10)))
 				}
 				return result, err
 			})
@@ -180,7 +180,8 @@ func newGetCommand(rt *clictx.Context) *cobra.Command {
 Prints the user: id, name (the handle), real_name, display_name, email,
 title, tz, is_bot, deleted (true for a deactivated member), status_text,
 status_emoji and status_expiration (the status, e.g. "Out sick", and
-when it ends as a Unix time; absent without a status). Fails when nobody
+when it ends as a Unix time; absent without a status), and ooo_message
+when Slack gives one. Fails when nobody
 matches, or when a name designates several members (the error lists
 their IDs).
 

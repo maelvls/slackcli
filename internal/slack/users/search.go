@@ -40,7 +40,7 @@ type SearchResult struct {
 	FromPeopleSearch bool `json:"-"`
 }
 
-// SearchUsers finds the active members a few words designate: part of a
+// SearchUsers finds the members a few words designate: part of a
 // name, a handle, a title. Unlike ResolveUserID it does not need an exact
 // name, and it returns every candidate (at most limit: 0 means 20, values
 // are clamped to 1..100).
@@ -49,7 +49,8 @@ type SearchResult struct {
 // client searches people with), which answers in one call whatever the
 // size of the workspace and decides what matches and in which order.
 // Nothing is filtered here: Slack's search was seen to leave bots out, and
-// whether it lists deactivated members is not known.
+// it lists deactivated members without saying so (FromPeopleSearch is set
+// for the caller to tell them apart with MarkDeactivated).
 //
 // Where Slack refuses that method (a bot token, see peopleSearchRefused)
 // the user directory is scanned instead (users.list), keeping the active
