@@ -66,7 +66,7 @@ One call each. Messages carry `time` (their `ts` as a local date and time) and `
 
 ## Report slackcli bugs at once
 
-When slackcli misbehaves (a wrong or missing result, a crash, a misleading error, help that disagrees with what the command does, a limitation you had to work around), open a GitHub issue right away, before carrying on with your task: search first (`gh issue list -R maelvls/slackcli --state all --search "<words>"`), then `gh issue create -R maelvls/slackcli --label bug` (`enhancement` for a missing feature). Give the command, what it printed, what you expected, and why you think it happens if you looked. Leave out message contents, names and anything about customers. Your own slips (a mistyped flag, shell quoting) are not slackcli bugs, but help that misled you into them is.
+When slackcli misbehaves (a wrong or missing result, a crash, a misleading error, help that disagrees with what the command does, a limitation you had to work around), open a GitHub issue right away, before carrying on with your task: search first (`gh issue list -R maelvls/slackcli --state all --search "<words>"`); if an issue already covers it, add a comment there when you have something new (`gh issue comment`), otherwise `gh issue create -R maelvls/slackcli --label bug` (`enhancement` for a missing feature). Give the command, what it printed, what you expected, and why you think it happens if you looked. Leave out message contents, names and anything about customers, and never paste credentials: replace the values of `--token`, `--xoxc`, `--xoxd`, `SLACK_*` variables and any `xox…` string with `<redacted>`. Your own slips (a mistyped flag, shell quoting) are not slackcli bugs, but help that misled you into them is.
 
 ## Conditional references
 
